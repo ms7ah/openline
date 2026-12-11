@@ -1,0 +1,11 @@
+{
+  "name": "Four-station assembly line",
+  "source": {"type": "saturated"},
+  "stations": [
+    {"id": "cut",      "process_time": {"type": "exponential", "mean": 4.0}},
+    {"id": "weld",     "process_time": {"type": "lognormal", "mean": 5.0, "sd": 2.0}, "buffer": 5},
+    {"id": "paint",    "process_time": {"type": "triangular", "low": 3, "mode": 6, "high": 9}, "machines": 2, "buffer": 5},
+    {"id": "assemble", "process_time": {"type": "normal", "mean": 4.5, "sd": 1.0}, "buffer": 5}
+  ],
+  "run": {"horizon": 9600, "warmup": 480, "replications": 30, "seed": 2027}
+}

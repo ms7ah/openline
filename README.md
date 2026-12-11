@@ -1,0 +1,70 @@
+# OpenLine
+
+Discrete-event simulation of production lines, built on [SimPy](https://simpy.readthedocs.io).
+Build a serial line (stations, buffers, parallel machines), run it, and get throughput,
+bottleneck, WIP, cycle time and a busy / blocked / starved breakdown for every station, with 95%
+confidence intervals across replications.
+
+Status: **M1, engine core.** A web builder and a validation report against queueing theory are next.
+
+## Quick start
+
+```bash
+pip install -e ".[dev]"
+openline run examples/four_station.json
+```
+
+```
+Four-station assembly line  (30 replications, 9120 min each after warm-up)
+
+  Throughput   11.85 ± 0.05 units/h
+  Cycle time   43.55 ± 0.28 min
+  WIP          8.60 ± 0.06 units
+  Bottleneck   weld (main bottleneck in 100% of replications)
+
+  station       cap/h           busy        blocked        starved        queue   bottleneck sole/shift
+  -----------------------------------------------------------------------------------------------------
+  cut            15.0    78.7 ± 0.6%    21.3 ± 0.6%     0.0 ± 0.0%  0.00 ± 0.00                5% / 12%
+  weld           12.0    98.4 ± 0.2%     0.0 ± 0.0%     1.6 ± 0.2%  3.84 ± 0.05               77% / 17% ◀
+  paint          20.0    59.2 ± 0.3%     0.0 ± 0.0%    40.8 ± 0.3%  0.01 ± 0.00                 0% / 0%
+  assemble       13.3    88.9 ± 0.4%     0.0 ± 0.0%    11.1 ± 0.4%  0.69 ± 0.03                 1% / 6%
+
+  ± = 95% confidence half-width across replications
+  bottleneck sole/shift = share of time the station limited the line alone / in a hand-over
+```
+
+`--json` prints the full result, including per-station estimates and a WIP trace.
+
+## How the bottleneck is found
+
+Not by "highest utilisation". In a serial line every station passes the same flow, so
+utilisation only ranks stations by capacity, and it cannot show two stations taking turns.
+OpenLine uses the **active-period method** (Roser, Nakano & Tanaka): a station is *active* while
+all its machines are working, and at each instant the bottleneck is the station with the longest
+uninterrupted active period. When the role passes between two stations while both are active, the
+overlap counts as a **shifting** bottleneck. Each station gets a *sole* and a *shifting* share
+of time, which shows whether the line has one clear constraint or several that interact.
+
+The model also warns when results would be meaningless, for example a station whose input
+exceeds its capacity with an unlimited buffer (WIP grows for as long as the run lasts).
+
+## Model
+
+| Element | Options |
+| -- | -- |
+| Source | `saturated` (raw material always available), `arrivals` (random inter-arrival times; arrivals finding a full first buffer are lost), `conwip` (fixed WIP cap) |
+| Station | process-time distribution, parallel machines, input buffer capacity (`null` = unlimited) |
+| Distributions | `deterministic`, `exponential`, `uniform`, `triangular`, `normal` (truncated at 0), `lognormal`; all given by their mean |
+| Blocking | Blocking after service: a finished job waits on its machine until the next station has room |
+| Run | horizon, warm-up (excluded from statistics), replications, seed |
+| Event hook | `simulate_once(line, hook=...)` receives every release / start / finish / move / depart event |
+
+All times are in minutes. Each station draws from its own random stream keyed by its id, so
+scenarios that share stations use common random numbers.
+
+## Development
+
+```bash
+pytest -q          # engine tests
+ruff check . && ruff format --check .
+```

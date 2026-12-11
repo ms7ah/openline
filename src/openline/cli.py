@@ -1,0 +1,90 @@
+"""Command line runner: ``openline run line.json``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from .model import Line
+from .stats import Estimate, Summary, run
+
+
+def _fmt(e: Estimate, digits: int = 2, pct: bool = False) -> str:
+    k = 100 if pct else 1
+    unit = "%" if pct else ""
+    if e.n < 2:
+        return f"{e.mean * k:.{digits}f}{unit}"
+    return f"{e.mean * k:.{digits}f} ± {e.half_width * k:.{digits}f}{unit}"
+
+
+def render(s: Summary) -> str:
+    out = [
+        f"{s.line}  ({s.replications} replications, {s.window_minutes:g} min each after warm-up)",
+        "",
+        f"  Throughput   {_fmt(s.throughput_per_hour)} units/h",
+        f"  Cycle time   {_fmt(s.avg_cycle_time)} min",
+        f"  WIP          {_fmt(s.avg_wip)} units",
+    ]
+    if s.loss_probability.mean > 0:
+        out.append(f"  Lost         {_fmt(s.loss_probability, 1, True)} of arrivals")
+    out.append(
+        f"  Bottleneck   {s.bottleneck} (main bottleneck in {s.bottleneck_share:.0%} of replications)"
+    )
+    for w in s.warnings:
+        out.append(f"  WARNING      {w}")
+    out.append("")
+    hdr = (
+        f"  {'station':<12}{'cap/h':>7}{'busy':>15}{'blocked':>15}{'starved':>15}"
+        f"{'queue':>13}{'bottleneck sole/shift':>24}"
+    )
+    out += [hdr, "  " + "-" * (len(hdr) - 2)]
+    for st in s.stations:
+        mark = " ◀" if st.id == s.bottleneck else ""
+        bn = f"{st.sole_bottleneck.mean:.0%} / {st.shifting_bottleneck.mean:.0%}"
+        out.append(
+            f"  {st.id:<12}{st.capacity_per_hour:>7.1f}{_fmt(st.utilisation, 1, True):>15}"
+            f"{_fmt(st.blocked, 1, True):>15}{_fmt(st.starved, 1, True):>15}"
+            f"{_fmt(st.avg_queue):>13}{bn:>24}{mark}"
+        )
+    out.append("")
+    out.append("  ± = 95% confidence half-width across replications")
+    out.append(
+        "  bottleneck sole/shift = share of time the station limited the line alone / in a hand-over"
+    )
+    return "\n".join(out)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="openline", description="Simulate a production line.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="run a line definition (JSON)")
+    r.add_argument("file", type=Path)
+    r.add_argument("--replications", "-n", type=int)
+    r.add_argument("--seed", type=int)
+    r.add_argument("--horizon", type=float, help="run length in minutes")
+    r.add_argument("--warmup", type=float, help="warm-up in minutes")
+    r.add_argument("--json", action="store_true", help="print the full result as JSON")
+    a = p.parse_args(argv)
+
+    try:
+        data = json.loads(a.file.read_text())
+        for key in ("replications", "seed", "horizon", "warmup"):
+            v = getattr(a, key)
+            if v is not None:
+                data.setdefault("run", {})[key] = v
+        line = Line.model_validate(data)
+    except (OSError, json.JSONDecodeError, ValidationError) as e:
+        print(f"openline: invalid line file: {e}", file=sys.stderr)
+        return 2
+
+    summary, _ = run(line, trace_points=200 if a.json else 0)
+    print(summary.model_dump_json(indent=2) if a.json else render(summary))
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
