@@ -28,6 +28,7 @@ import {
   scenariosJson,
   syncRun,
   uniqueName,
+  withIds,
   type QuickChange,
 } from "./scenarios";
 import type { Selection } from "./selection";
@@ -58,7 +59,7 @@ function loadSaved(): Saved | null {
   return null;
 }
 
-const single = (line: Line): Scenario[] => [{ name: BASELINE, line }];
+const single = (line: Line): Scenario[] => withIds([{ name: BASELINE, line }]);
 
 /** What the simulation depends on: everything except names. */
 function modelKey(line: Line): string {
@@ -97,7 +98,8 @@ function useHistory<T>(initial: T) {
 function locate(field: string, comparing: boolean): { scenario: number | null; field: string } {
   if (!comparing) return { scenario: null, field };
   const m = /^scenarios\.(\d+)\.line\.?(.*)$/.exec(field);
-  return m ? { scenario: Number(m[1]), field: m[2] } : { scenario: null, field };
+  // an error about a whole line has no field of its own: report it like a single run does
+  return m ? { scenario: Number(m[1]), field: m[2] || "body" } : { scenario: null, field };
 }
 
 function download(name: string, text: string, type: string) {
@@ -120,8 +122,13 @@ const saved = loadSaved();
 export function App() {
   const h = useHistory<Scenario[]>(saved?.scenarios ?? single(BLANK_LINE));
   const scenarios = h.now;
-  const [activeRaw, setActive] = useState(saved?.active ?? 0);
-  const active = Math.min(activeRaw, scenarios.length - 1); // undo can remove the active scenario
+  // the active scenario is tracked by id, so undo and redo keep you on it
+  const [activeId, setActiveId] = useState(scenarios[saved?.active ?? 0]?.id);
+  const lastActive = useRef(saved?.active ?? 0);
+  const found = scenarios.findIndex((s) => s.id === activeId);
+  const active = found >= 0 ? found : Math.min(lastActive.current, scenarios.length - 1);
+  lastActive.current = active;
+  const setActive = useCallback((i: number, doc: Scenario[] = scenarios) => setActiveId(doc[i]?.id), [scenarios]);
   const line = scenarios[active].line;
   const [selection, setSelection] = useState<Selection>({ kind: "run" });
   const [examples, setExamples] = useState<Example[]>([]);
@@ -199,15 +206,18 @@ export function App() {
   /** Start over from one line (New, an example, an import). */
   const replace = useCallback(
     (doc: Scenario[], text?: string, autorun = false) => {
+      abort.current?.abort(); // a run of the old line must not land on the new one
+      abort.current = null;
+      setRunning(null);
       h.set(doc);
-      setActive(0);
+      setActive(0, doc);
       setResult(null);
       setFailure(null);
       setSelection({ kind: "run" });
       setNotice(text ? { text } : null);
       if (autorun) runWith(doc, 0);
     },
-    [h, runWith],
+    [h, runWith, setActive],
   );
 
   // examples; on a first visit, open the four-station example already run
@@ -248,9 +258,13 @@ export function App() {
 
   const onImport = async (file: File) => {
     try {
-      const { scenarios: doc, dropped, cut } = parseScenarios(await file.text());
+      const { scenarios: doc, dropped, cut, synced } = parseScenarios(await file.text());
       const parts = [`Imported ${file.name}${doc.length > 1 ? ` with ${doc.length} scenarios` : ""}.`];
       if (cut) parts.push(`Kept the first ${MAX_SCENARIOS} scenarios and left out ${cut}.`);
+      if (synced.length)
+        parts.push(
+          `${synced.join(", ")} now use${synced.length === 1 ? "s" : ""} the baseline's horizon, warm-up, replications and seed, so all scenarios run on the same random numbers.`,
+        );
       if (dropped.length)
         parts.push(
           `Ignored ${dropped.length} unknown field${dropped.length > 1 ? "s" : ""}: ${dropped.slice(0, 4).join(", ")}${dropped.length > 4 ? ", …" : ""}.`,
@@ -271,15 +285,17 @@ export function App() {
 
   const addScenario = (l: Line, name: string, autorun = false) => {
     if (scenarios.length >= MAX_SCENARIOS) return;
-    const doc = [...scenarios, { name: uniqueName(name, scenarios), line: l }];
+    const doc = withIds([...scenarios, { name: uniqueName(name, scenarios), line: l }]);
     h.set(doc);
-    setActive(doc.length - 1);
+    setActive(doc.length - 1, doc);
     setNotice(null);
     if (autorun) runWith(doc, doc.length - 1);
   };
 
   const whatIfs = (l: Line, bottleneck: string | null): WhatIf[] => {
     if (!bottleneck || scenarios.length >= MAX_SCENARIOS) return [];
+    // a what-if built on another what-if says so in its name
+    const parent = active > 0 ? `${scenarios[active].name} + ` : "";
     const st = l.stations.find((s) => s.id === bottleneck);
     if (!st) return [];
     const opts: [QuickChange, string, string][] = [
@@ -289,7 +305,15 @@ export function App() {
     ];
     return opts.flatMap(([kind, text, title]) => {
       const q = quickChange(l, bottleneck, kind);
-      return q ? [{ label: text, title: `${title}, then compare with the baseline`, run: () => addScenario(q.line, q.name, true) }] : [];
+      return q
+        ? [
+            {
+              label: text,
+              title: `${title}${parent ? ` in "${scenarios[active].name}"` : ""}, then compare with the baseline`,
+              run: () => addScenario(q.line, parent + q.name, true),
+            },
+          ]
+        : [];
     });
   };
 
@@ -301,7 +325,7 @@ export function App() {
   // one by that name, else from a single run of an identical line
   const detail = (() => {
     if (compareRes) {
-      const i = compareRes.scenarios.findIndex((s) => s.name === scenarios[active].name);
+      const i = compareRes.scenarios.findIndex((s) => s.id === scenarios[active].id);
       if (i >= 0) {
         const r = compareRes.res.scenarios[i];
         return {
@@ -443,10 +467,12 @@ export function App() {
                     {errAt.field === "body" ? "" : `${fieldLabel(errAt.field, errLine)}: `}
                     {err.errors[0].message}
                     {err.errors.length > 1 && <span className="more"> (+{err.errors.length - 1} more)</span>}
-                    {errAt.field !== "body" && (
+                    {(errAt.field !== "body" || (errAt.scenario !== null && errAt.scenario !== active)) && (
                       <button
                         className="link"
-                        onClick={() => showProblem({ field: errAt.field, message: "" }, errAt.scenario ?? active)}
+                        onClick={() =>
+                          showProblem({ field: errAt.field === "body" ? "run" : errAt.field, message: "" }, errAt.scenario ?? active)
+                        }
                       >
                         Show
                       </button>
@@ -478,7 +504,7 @@ export function App() {
           onRemove={(i) => {
             const doc = scenarios.filter((_, j) => j !== i);
             h.set(doc);
-            setActive(Math.max(0, active > i ? active - 1 : Math.min(active, doc.length - 1)));
+            setActive(Math.max(0, active > i ? active - 1 : Math.min(active, doc.length - 1)), doc);
           }}
         />
 
@@ -531,10 +557,11 @@ export function App() {
           <Comparison
             res={compareRes.res}
             lines={compareRes.scenarios.map((s) => s.line)}
-            active={compareRes.scenarios.findIndex((s) => s.name === scenarios[active].name)}
+            names={compareRes.scenarios.map((s, i) => scenarios.find((x) => x.id === s.id)?.name ?? compareRes.res.scenarios[i].name)}
+            active={compareRes.scenarios.findIndex((s) => s.id === scenarios[active].id)}
             stale={compareStale}
             onPick={(i) => {
-              const j = scenarios.findIndex((s) => s.name === compareRes.scenarios[i].name);
+              const j = scenarios.findIndex((s) => s.id === compareRes.scenarios[i].id);
               if (j >= 0) setActive(j);
             }}
             onCsv={() =>
@@ -556,6 +583,9 @@ export function App() {
             stale={detail.stale}
             title={comparing || compareRes ? `Results · ${scenarios[active].name}` : "Results"}
             whatIfs={detail.stale ? [] : whatIfs(detail.line, detail.res.summary.bottleneck)}
+            whatIfNote={
+              scenarios.length >= MAX_SCENARIOS ? `Up to ${MAX_SCENARIOS} scenarios: remove one to try another what-if.` : undefined
+            }
           />
         ) : (
           <section className="results empty">

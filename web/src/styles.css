@@ -279,7 +279,9 @@ tbody th, thead th:first-child { position: sticky; left: 0; background: var(--su
 .compare-table .is-active { background: var(--surface-2); }
 .col-pick { border: none; background: transparent; padding: 2px 0; border-radius: 6px; text-align: left; display: flex; flex-direction: column; gap: 2px; }
 .col-kicker { text-transform: uppercase; font-size: 9px; letter-spacing: 0.14em; color: var(--text-3); }
-.col-name { color: var(--text); font-weight: 700; }
+.col-name { color: var(--text); font-weight: 700; white-space: normal; overflow-wrap: anywhere; }
+.compare-table thead th { white-space: normal; min-width: 150px; max-width: 220px; }
+.compare-table thead th:first-child { min-width: 0; }
 .compare-table .unit { color: var(--text-3); font-weight: 400; }
 .cell-value { color: var(--text); }
 .cell-delta { font-size: 11px; margin-top: 3px; color: var(--text-2); }

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { autoDigits, num, pct } from "../format";
 import type { CompareResponse, Estimate, Line, ScenarioResult } from "../types";
 
@@ -22,19 +23,22 @@ function signed(x: number | null, digits: number): string {
 
 /** "better" / "worse" / "no clear difference", in words, never colour alone. */
 function verdict(d: Estimate, sig: boolean, higherIsBetter: boolean): { text: string; cls: string } {
-  if (!sig || d.mean === null) return { text: d.half_width === 0 && d.mean === 0 ? "identical" : "no clear difference", cls: "is-ns" };
+  if (d.mean === null) return { text: "not comparable", cls: "is-ns" };
+  if (!sig) return { text: d.half_width === 0 && d.mean === 0 ? "identical" : "no clear difference", cls: "is-ns" };
   const up = d.mean > 0;
   return up === higherIsBetter ? { text: "better", cls: "is-better" } : { text: "worse", cls: "is-worse" };
 }
 
 function bottleneckOf(s: ScenarioResult) {
   const st = s.summary.stations.find((x) => x.id === s.summary.bottleneck);
-  return st ? { name: st.name, sole: st.sole_bottleneck.mean } : null;
+  return st ? { id: st.id, name: st.name, sole: st.sole_bottleneck.mean } : null;
 }
 
 export function Comparison(p: {
   res: CompareResponse;
   lines: Line[];
+  /** Current scenario names (a scenario may be renamed after the run). */
+  names: string[];
   active: number;
   stale: boolean;
   onPick: (index: number) => void;
@@ -45,8 +49,18 @@ export function Comparison(p: {
   const reps = sc[0].summary.replications;
   const anyScrap = sc.some((s) => (s.summary.scrap_rate.mean ?? 0) > 0);
   const anyLoss = sc.some((s) => (s.summary.loss_probability.mean ?? 0) > 0);
-  const notes = sc.flatMap((s) => s.notes.map((n) => `${s.name}: ${n}`));
+  const name = (i: number) => p.names[i] ?? sc[i].name;
+  const notes = sc.flatMap((s, i) => s.notes.map((n) => `${name(i)}: ${n}`));
   const saturated = p.lines.some((l) => !l.source || l.source.type === "saturated");
+  const wrap = useRef<HTMLDivElement>(null);
+  // keep the active scenario's column in view when the table scrolls sideways
+  useEffect(() => {
+    const w = wrap.current;
+    const th = w?.querySelector<HTMLElement>("thead th.is-active");
+    if (!w || !th) return;
+    if (th.offsetLeft + th.offsetWidth > w.scrollLeft + w.clientWidth || th.offsetLeft < w.scrollLeft)
+      w.scrollLeft = Math.max(0, th.offsetLeft + th.offsetWidth - w.clientWidth);
+  }, [p.active]);
   const tpDigits = Math.max(...sc.map((s) => autoDigits(s.summary.throughput_per_hour.mean)));
   return (
     <section className={`results compare${p.stale ? " is-stale" : ""}`} aria-label="Comparison">
@@ -66,16 +80,16 @@ export function Comparison(p: {
       </header>
 
       <div className="card">
-        <div className="table-wrap">
+        <div className="table-wrap" ref={wrap}>
           <table className="compare-table">
             <thead>
               <tr>
                 <th />
-                {sc.map((s, i) => (
-                  <th key={s.name} className={i === p.active ? "is-active" : ""}>
+                {sc.map((_, i) => (
+                  <th key={i} className={i === p.active ? "is-active" : ""}>
                     <button className="col-pick" onClick={() => p.onPick(i)} title="Show this scenario's details below">
                       <span className="col-kicker">{i === 0 ? "Baseline" : `vs baseline`}</span>
-                      <span className="col-name">{s.name}</span>
+                      <span className="col-name">{name(i)}</span>
                     </button>
                   </th>
                 ))}
@@ -93,7 +107,7 @@ export function Comparison(p: {
                       const d = s.vs_baseline?.[m.key];
                       const v = d && s.vs_baseline ? verdict(d, s.vs_baseline.significant[m.key], m.higherIsBetter) : null;
                       return (
-                        <td key={s.name} className={i === p.active ? "is-active" : ""}>
+                        <td key={i} className={i === p.active ? "is-active" : ""}>
                           <div className="cell-value">{pm(s.summary[m.key], digits)}</div>
                           {d && v && (
                             <div className={`cell-delta ${v.cls}`}>
@@ -114,11 +128,11 @@ export function Comparison(p: {
                   const b = bottleneckOf(s);
                   const base = bottleneckOf(sc[0]);
                   return (
-                    <td key={s.name} className={i === p.active ? "is-active" : ""}>
+                    <td key={i} className={i === p.active ? "is-active" : ""}>
                       <div className="cell-value">{b ? b.name : "none"}</div>
                       <div className="cell-delta is-ns">
                         {b ? `alone ${pct(b.sole, 0)} of the time` : ""}
-                        {i > 0 && b && base && b.name !== base.name ? " · moved" : ""}
+                        {i > 0 && b && base && b.id !== base.id ? " · moved" : ""}
                       </div>
                     </td>
                   );
@@ -128,7 +142,7 @@ export function Comparison(p: {
                 <tr>
                   <th scope="row">Scrap</th>
                   {sc.map((s, i) => (
-                    <td key={s.name} className={i === p.active ? "is-active" : ""}>
+                    <td key={i} className={i === p.active ? "is-active" : ""}>
                       <div className="cell-value">{pct(s.summary.scrap_rate.mean)}</div>
                     </td>
                   ))}
@@ -138,7 +152,7 @@ export function Comparison(p: {
                 <tr>
                   <th scope="row">Lost arrivals</th>
                   {sc.map((s, i) => (
-                    <td key={s.name} className={i === p.active ? "is-active" : ""}>
+                    <td key={i} className={i === p.active ? "is-active" : ""}>
                       <div className="cell-value">{pct(s.summary.loss_probability.mean)}</div>
                     </td>
                   ))}
@@ -156,7 +170,7 @@ export function Comparison(p: {
         </p>
       </div>
 
-      {sc.length > 1 && <DeltaChart res={p.res} digits={tpDigits} active={p.active} />}
+      {sc.length > 1 && <DeltaChart res={p.res} names={p.names} digits={tpDigits} active={p.active} />}
 
       {notes.length > 0 && (
         <div className="warnings" role="note">
@@ -175,14 +189,24 @@ export function Comparison(p: {
 }
 
 /** Δ throughput with its 95% interval per scenario, around a zero line. */
-function DeltaChart({ res, digits, active }: { res: CompareResponse; digits: number; active: number }) {
-  const rows = res.scenarios.slice(1).map((s, i) => ({ s, i: i + 1, d: s.vs_baseline!.throughput_per_hour }));
-  const ext = Math.max(
-    1e-9,
-    ...rows.map((r) => Math.abs(r.d.mean ?? 0) + (r.d.half_width ?? 0)),
-  );
+function DeltaChart({
+  res,
+  names,
+  digits,
+  active,
+}: {
+  res: CompareResponse;
+  names: string[];
+  digits: number;
+  active: number;
+}) {
+  const rows = res.scenarios.slice(1).map((s, i) => ({ s, i: i + 1, name: names[i + 1] ?? s.name, d: s.vs_baseline!.throughput_per_hour }));
+  const raw = Math.max(0, ...rows.map((r) => Math.abs(r.d.mean ?? 0) + (r.d.half_width ?? 0)));
+  // below half a display unit every change rounds to zero: label only the zero line
+  const flat = raw < 0.5 * 10 ** -digits;
+  const ext = flat ? 1 : raw;
   const W = 640;
-  const L = 170;
+  const L = 200;
   const R = 24;
   const ROW = 34;
   const H = rows.length * ROW + 34;
@@ -195,25 +219,29 @@ function DeltaChart({ res, digits, active }: { res: CompareResponse; digits: num
         <text x={x(0)} y={H - 8} className="axis" textAnchor="middle">
           0
         </text>
-        <text x={x(-ext)} y={H - 8} className="axis" textAnchor="middle">
-          {signed(-ext, digits)}
-        </text>
-        <text x={x(ext)} y={H - 8} className="axis" textAnchor="middle">
-          {signed(ext, digits)} / h
-        </text>
-        {rows.map(({ s, i, d }, k) => {
+        {!flat && (
+          <>
+            <text x={x(-ext)} y={H - 8} className="axis" textAnchor="middle">
+              {signed(-ext, digits)}
+            </text>
+            <text x={x(ext)} y={H - 8} className="axis" textAnchor="middle">
+              {signed(ext, digits)} / h
+            </text>
+          </>
+        )}
+        {rows.map(({ s, i, name, d }, k) => {
           const y = 6 + k * ROW + ROW / 2;
           const m = d.mean ?? 0;
           const hw = d.half_width ?? 0;
           const sig = s.vs_baseline!.significant.throughput_per_hour;
           return (
-            <g key={s.name} className={i === active ? "is-active" : ""}>
+            <g key={i} className={i === active ? "is-active" : ""}>
               <title>
-                {s.name}: Δ {signed(d.mean, digits)} ± {num(hw, digits)} per hour ({sig ? "significant" : "not significant"})
+                {name}: Δ {signed(d.mean, digits)} ± {num(hw, digits)} per hour ({sig ? "significant" : "not significant"})
               </title>
               <rect x={0} y={y - ROW / 2} width={W} height={ROW} className="hit" />
               <text x={L - 12} y={y + 4} textAnchor="end" className="label">
-                {s.name.length > 22 ? s.name.slice(0, 21) + "…" : s.name}
+                {name.length > 20 ? name.slice(0, 19) + "…" : name}
               </text>
               <line x1={x(m - hw)} x2={x(m + hw)} y1={y} y2={y} className="whisker" />
               <line x1={x(m - hw)} x2={x(m - hw)} y1={y - 5} y2={y + 5} className="whisker" />

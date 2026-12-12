@@ -45,6 +45,12 @@ describe("quickChange", () => {
       expect(after.type).toBe(s.process_time.type);
     }
   });
+  it("skips the first buffer when the release is always full", () => {
+    expect(quickChange(four, four.stations[0].id, "buffer")).toBeNull();
+    const arrivals: Line = { ...four, source: { type: "arrivals", interarrival: { type: "exponential", mean: 6 } } };
+    const first = { ...arrivals, stations: arrivals.stations.map((s, i) => (i === 0 ? { ...s, buffer: 4 } : s)) };
+    expect(quickChange(first, four.stations[0].id, "buffer")!.line.stations[0].buffer).toBe(8);
+  });
   it("returns null for an unknown station", () => {
     expect(quickChange(four, "nope", "machine")).toBeNull();
   });
@@ -88,7 +94,9 @@ describe("parseScenarios", () => {
       { name: "+1 weld", line: quickChange(four, "weld", "machine")!.line },
     ];
     const back = parseScenarios(scenariosJson(sc));
-    expect(back.scenarios).toEqual(sc);
+    expect(back.scenarios.map(({ name, line }) => ({ name, line }))).toEqual(sc);
+    expect(new Set(back.scenarios.map((s) => s.id)).size).toBe(2);
+    expect(back.synced).toEqual([]);
     expect(back.dropped).toEqual([]);
   });
   it("fixes names, keeps four, aligns run settings and reports junk", () => {
@@ -107,6 +115,7 @@ describe("parseScenarios", () => {
     expect(r.cut).toBe(1);
     expect(r.scenarios.every((s) => s.line.run!.seed === four.run!.seed)).toBe(true);
     expect(r.dropped).toEqual(["scenarios[1].junk"]);
+    expect(r.synced).toEqual(["A (2)"]);
   });
   it("rejects broken input with a readable message", () => {
     expect(() => parseScenarios("{")).toThrow(/Not valid JSON/);
@@ -117,11 +126,11 @@ describe("parseScenarios", () => {
 });
 
 describe("compareKey", () => {
-  it("ignores station and line names but not scenario names or models", () => {
+  it("ignores scenario, line and station names but not models", () => {
     const a: Scenario[] = [{ name: "a", line: four }];
     const renamed = [{ name: "a", line: { ...four, name: "x", stations: four.stations.map((s) => ({ ...s, name: "y" })) } }];
     expect(compareKey(renamed)).toBe(compareKey(a));
-    expect(compareKey([{ name: "b", line: four }])).not.toBe(compareKey(a));
+    expect(compareKey([{ name: "b", line: four }])).toBe(compareKey(a));
     expect(compareKey([{ name: "a", line: quickChange(four, "weld", "machine")!.line }])).not.toBe(compareKey(a));
   });
 });
@@ -170,13 +179,18 @@ describe("compareCsv", () => {
   it("writes one row per measure with deltas, quoting commas and quotes", () => {
     const rows = compareCsv(res).trim().split("\n");
     expect(rows[0]).toBe(
-      "scenario,station,measure,mean,ci95_half_width,delta_vs_baseline,delta_ci95_half_width,significant",
+      "scenario,station_id,station_name,measure,unit,mean,ci95_half_width,delta_vs_baseline,delta_ci95_half_width,significant",
     );
-    expect(rows).toContain("Base,,throughput_per_hour,10,0.1,,,");
-    expect(rows).toContain('"Faster, ""s1""",,throughput_per_hour,11,0.1,1,0.2,true');
-    expect(rows).toContain('"Faster, ""s1""",,avg_wip,3,0.1,0,0,false');
+    expect(rows).toContain("Base,,,throughput_per_hour,jobs/h,10,0.1,,,");
+    expect(rows).toContain('"Faster, ""s1""",,,throughput_per_hour,jobs/h,11,0.1,1,0.2,true');
+    expect(rows).toContain('"Faster, ""s1""",,,avg_wip,jobs,3,0.1,0,0,false');
     expect(rows.filter((r) => r.includes(",s1,") && !r.includes(",bottleneck,")).length).toBe(2 * 8);
-    expect(rows).toContain("Base,,bottleneck,s1,,,,");
+    expect(rows).toContain('Base,s1,"Name, ""s1""",bottleneck,,,,,,');
+    expect(rows).toContain("Base,,,loss_probability,fraction,0,0.1,,,");
     expect(rows.every((r) => !r.includes("undefined"))).toBe(true);
+  });
+  it("keeps spreadsheet formulas as text", () => {
+    const evil = { ...res, scenarios: [{ ...res.scenarios[0], name: "=HYPERLINK(1)" }] };
+    expect(compareCsv(evil)).toContain("\n'=HYPERLINK(1),,,throughput_per_hour");
   });
 });

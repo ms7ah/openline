@@ -61,7 +61,7 @@ export function compare(scenarios: Scenario[], signal?: AbortSignal): Promise<Co
   return call<CompareResponse>("/api/compare?trace_points=400", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ scenarios }),
+    body: JSON.stringify({ scenarios: scenarios.map(({ name, line }) => ({ name, line })) }),
     signal,
   });
 }

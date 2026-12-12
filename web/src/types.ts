@@ -143,4 +143,6 @@ export interface CompareResponse {
 export interface Scenario {
   name: string;
   line: Line;
+  /** Client-side only: stable across renames, reorders and undo. */
+  id?: string;
 }

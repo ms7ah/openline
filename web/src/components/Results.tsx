@@ -63,12 +63,14 @@ export function Results({
   stale,
   title = "Results",
   whatIfs = [],
+  whatIfNote,
 }: {
   res: SimulateResponse;
   line: Line;
   stale: boolean;
   title?: string;
   whatIfs?: WhatIf[];
+  whatIfNote?: string;
 }) {
   const s = res.summary;
   const [working, setWorking] = useState(true);
@@ -141,6 +143,7 @@ export function Results({
               ))}
             </div>
           )}
+          {bn && !stale && whatIfs.length === 0 && whatIfNote && <div className="tile-foot">{whatIfNote}</div>}
         </Tile>
         {hasScrap && <Tile label="Scrap" value={pct(s.scrap_rate.mean)} ci={ci(s.scrap_rate, 1, true)} />}
         {hasLoss && (
