@@ -1,0 +1,11 @@
+{
+  "name": "Penny Fab (Factory Physics, CONWIP)",
+  "source": {"type": "conwip", "wip": 12},
+  "stations": [
+    {"id": "press",   "name": "Head stamping", "process_time": {"type": "exponential", "mean": 120}},
+    {"id": "stamp",   "name": "Tail stamping", "process_time": {"type": "exponential", "mean": 300}, "machines": 2},
+    {"id": "rim",     "name": "Rimming",       "process_time": {"type": "exponential", "mean": 600}, "machines": 6},
+    {"id": "deburr",  "name": "Deburring",     "process_time": {"type": "exponential", "mean": 180}, "machines": 2}
+  ],
+  "run": {"horizon": 60000, "warmup": 6000, "replications": 30, "seed": 1996}
+}

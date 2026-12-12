@@ -11,7 +11,7 @@ Status: **M2, engine validated.** See **[VALIDATION.md](VALIDATION.md)**: the en
 
 ```bash
 pip install -e ".[dev]"
-openline run examples/four_station.json
+openline run src/openline/examples/four_station.json
 ```
 
 ```

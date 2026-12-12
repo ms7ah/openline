@@ -1,0 +1,12 @@
+{
+  "name": "Assembly line with one shift, breakdowns and scrap",
+  "source": {"type": "saturated"},
+  "calendar": {"periods": [{"minutes": 240}, {"minutes": 30, "working": false, "label": "break"}, {"minutes": 210}, {"minutes": 960, "working": false}]},
+  "stations": [
+    {"id": "cut", "process_time": {"type": "exponential", "mean": 4.0}},
+    {"id": "weld", "process_time": {"type": "lognormal", "mean": 5.0, "sd": 2.0}, "buffer": 5, "failures": {"mtbf": 120, "mttr": 15}},
+    {"id": "paint", "process_time": {"type": "triangular", "low": 3, "mode": 6, "high": 9}, "machines": 2, "buffer": 5, "scrap": 0.03},
+    {"id": "assemble", "process_time": {"type": "normal", "mean": 4.5, "sd": 1.0}, "buffer": 5}
+  ],
+  "run": {"horizon": 28800, "warmup": 1440, "replications": 20, "seed": 2027}
+}
