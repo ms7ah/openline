@@ -130,7 +130,7 @@ class Summary(BaseModel):
     avg_wip: Estimate
     avg_cycle_time: Estimate
     loss_probability: Estimate
-    scrap_rate: Estimate  # scrapped / (scrapped + good) over the whole run
+    scrap_rate: Estimate  # scrapped / (scrapped + good) in the window
     bottleneck: str | None  # None when no job completed
     bottleneck_share: float
     stations: list[StationSummary]
@@ -274,7 +274,9 @@ def summarise(line: Line, reps: list[ReplicationResult], *, trace_points: int = 
             )
         )
     bn_index, bn_n = bn_counts.most_common(1)[0]
-    nothing_done = sum(r.departed for r in reps) == 0
+    nothing_done = sum(r.departed for r in reps) == 0 or all(
+        st.sole_bottleneck + st.shifting_bottleneck == 0 for r in reps for st in r.stations
+    )
     trace = reps[0].wip_trace
     if trace and trace_points and len(trace) > trace_points:
         step = len(trace) / trace_points
@@ -288,7 +290,10 @@ def summarise(line: Line, reps: list[ReplicationResult], *, trace_points: int = 
         avg_cycle_time=estimate(r.avg_cycle_time for r in reps),
         loss_probability=estimate(r.loss_probability for r in reps),
         scrap_rate=estimate(
-            r.scrapped / (r.scrapped + r.departed) if r.scrapped + r.departed else 0.0 for r in reps
+            r.scrapped_in_window / (r.scrapped_in_window + r.departed_in_window)
+            if r.scrapped_in_window + r.departed_in_window
+            else math.nan
+            for r in reps
         ),
         bottleneck=None if nothing_done else line.stations[bn_index].id,
         bottleneck_share=0.0 if nothing_done else bn_n / n,

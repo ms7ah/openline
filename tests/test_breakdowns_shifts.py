@@ -185,3 +185,104 @@ def test_breakdowns_and_shifts_lower_static_capacity_in_warning():
     # 30/h arrive around the clock; the station does 60/h but only 8 h a day = 20/h.
     w = _line([{"id": "a", "process_time": DET1}], source=arr, calendar=CAL_8H).warnings()
     assert any("'a' is unstable" in x and "off-shift" in x for x in w)
+
+
+def test_kingman_not_shown_when_it_does_not_apply():
+    from openline.analytic import kingman_line
+
+    arr = {"type": "arrivals", "interarrival": {"type": "exponential", "mean": 3.0}}
+    exp1 = {"type": "exponential", "mean": 1.0}
+    assert kingman_line(_line([{"id": "a", "process_time": exp1}], source=arr)) is not None
+    for extra in ({"failures": {"mtbf": 50, "mttr": 5}}, {"scrap": 0.1}):
+        st = {"id": "a", "process_time": exp1, **extra}
+        assert kingman_line(_line([st], source=arr)) is None
+    assert (
+        kingman_line(_line([{"id": "a", "process_time": exp1}], source=arr, calendar=CAL_8H))
+        is None
+    )
+
+
+def test_big_machine_pool_can_still_be_the_bottleneck():
+    # 50 slow machines with failures (27.3/h) feed one fast machine (30/h).
+    # Speeding up the pool helps more, so the pool is the constraint.
+    line = _line(
+        [
+            {
+                "id": "a",
+                "process_time": {"type": "exponential", "mean": 100},
+                "machines": 50,
+                "failures": {"mtbf": 100, "mttr": 10},
+            },
+            {"id": "b", "process_time": {"type": "exponential", "mean": 2}, "buffer": 2},
+        ],
+        run={"horizon": 20000, "warmup": 1000, "replications": 5},
+    )
+    s, _ = run(line)
+    assert s.bottleneck == "a"
+
+
+def test_performance_never_exceeds_one():
+    s, reps = run(
+        _line(
+            [
+                {
+                    "id": "a",
+                    "process_time": {"type": "lognormal", "mean": 5, "sd": 4},
+                    "failures": {"mtbf": 60, "mttr": 6},
+                }
+            ],
+            calendar={"periods": [{"minutes": 450}, {"minutes": 990, "working": False}]},
+            run={"horizon": 1440 * 5, "warmup": 1440, "replications": 10},
+        )
+    )
+    assert all(r.stations[0].performance <= 1 + 1e-12 for r in reps)
+    assert s.stations[0].availability.mean == pytest.approx(60 / 66, abs=0.03)
+
+
+def test_repairs_pause_off_shift():
+    # Failure after exactly 50 min of work, 30-min repair, 60 min on / 60 off.
+    # Breaks at t=50, repairs 50-60, (off 60-120), 120-140: back to work at 140.
+    events = []
+    fail = {
+        "ttf": {"type": "deterministic", "value": 50},
+        "ttr": {"type": "deterministic", "value": 30},
+    }
+    line = _line(
+        [{"id": "a", "process_time": {"type": "deterministic", "value": 1000}, "failures": fail}],
+        calendar={"periods": [{"minutes": 60}, {"minutes": 60, "working": False}]},
+        run={"horizon": 200, "warmup": 0, "replications": 1},
+    )
+    simulate_once(line, hook=lambda t, e, j, s: events.append((t, e)))
+    assert [t for t, e in events if e == "repaired"] == [pytest.approx(140)]
+
+
+def test_too_fine_calendar_or_failures_rejected():
+    with pytest.raises(ValidationError):
+        _line(
+            [{"id": "a", "process_time": DET1}],
+            calendar={"periods": [{"minutes": 1e-10}, {"minutes": 1e-10, "working": False}]},
+        )
+    with pytest.raises(ValidationError):
+        _line(
+            [
+                {
+                    "id": "a",
+                    "process_time": DET1,
+                    "failures": {"ttf": {"type": "uniform", "low": 0, "high": 1e-6}, "ttr": DET1},
+                }
+            ]
+        )
+
+
+def test_window_entirely_off_shift_reports_no_bottleneck():
+    from openline.cli import render
+
+    line = _line(
+        [{"id": "a", "process_time": DET1}],
+        calendar=CAL_8H,
+        run={"horizon": 1400, "warmup": 600, "replications": 2},
+    )
+    s, _ = run(line)
+    assert s.bottleneck is None
+    text = render(s)
+    assert "nan" not in text and "n/a" in text

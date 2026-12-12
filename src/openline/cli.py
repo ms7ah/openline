@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from .stats import Estimate, Summary, run
 
 
 def _fmt(e: Estimate, digits: int = 2, pct: bool = False) -> str:
+    if math.isnan(e.mean):
+        return "n/a"
     k = 100 if pct else 1
     unit = "%" if pct else ""
     if e.n < 2:
@@ -21,18 +24,45 @@ def _fmt(e: Estimate, digits: int = 2, pct: bool = False) -> str:
     return f"{e.mean * k:.{digits}f} ± {e.half_width * k:.{digits}f}{unit}"
 
 
+def _pct(x: float, digits: int = 1) -> str:
+    return "n/a" if math.isnan(x) else f"{x:.{digits}%}"
+
+
+def _table(cols: list[tuple[str, int, str]], rows: list[list[str]]) -> list[str]:
+    hdr = "  " + "".join(f"{name:{al}{w}}" for name, w, al in cols)
+    out = [hdr, "  " + "-" * (len(hdr) - 2)]
+    for cells in rows:
+        out.append(
+            "  " + "".join(f"{c:{al}{w}}" for c, (_, w, al) in zip(cells, cols, strict=True))
+        )
+    return out
+
+
 def render(s: Summary) -> str:
-    out = [
-        f"{s.line}  ({s.replications} replications, {s.window_minutes:g} min each after warm-up)",
-        "",
-        f"  Throughput   {_fmt(s.throughput_per_hour)} units/h",
+    n = s.replications
+    working = 1.0 - s.stations[0].off_shift.mean  # share of the window inside working hours
+    has_cal = working < 1 - 1e-9
+    head = f"{s.line}  ({n} replication{'s' if n != 1 else ''}, {s.window_minutes:g} min each"
+    head += " after warm-up"
+    if has_cal:
+        head += f"; {working:.0%} of that is working time"
+    out = [head + ")", ""]
+    th = f"  Throughput   {_fmt(s.throughput_per_hour)} units/h"
+    if has_cal and working > 0:
+        th += f"  ({s.throughput_per_hour.mean / working:.2f} per working hour)"
+    out += [
+        th,
         f"  Cycle time   {_fmt(s.avg_cycle_time)} min",
         f"  WIP          {_fmt(s.avg_wip)} units",
     ]
     if s.loss_probability.mean > 0:
         out.append(f"  Lost         {_fmt(s.loss_probability, 1, True)} of arrivals")
+    if s.scrap_rate.n and s.scrap_rate.mean > 0:
+        out.append(f"  Scrap        {_fmt(s.scrap_rate, 1, True)} of finished jobs")
     if s.bottleneck is None:
-        out.append("  Bottleneck   none (no job completed)")
+        out.append("  Bottleneck   none (no job completed or the line never ran)")
+    elif n == 1:
+        out.append(f"  Bottleneck   {s.bottleneck}")
     else:
         out.append(
             f"  Bottleneck   {s.bottleneck} "
@@ -40,9 +70,9 @@ def render(s: Summary) -> str:
         )
     for w in s.warnings:
         out.append(f"  WARNING      {w}")
-    out.append("")
+
+    # Where the time goes, as shares of working time
     has_down = any(st.down.mean > 0 for st in s.stations)
-    has_off = any(st.off_shift.mean > 0 for st in s.stations)
     cols = [
         ("station", 12, "<"),
         ("cap/h", 7, ">"),
@@ -52,44 +82,56 @@ def render(s: Summary) -> str:
     ]
     if has_down:
         cols.append(("down", 8, ">"))
-    if has_off:
-        cols.append(("off-shift", 10, ">"))
-    cols += [("queue", 8, ">"), ("OEE", 7, ">"), ("bottleneck sole/shift", 23, ">")]
-    hdr = "  " + "".join(f"{name:{al}{w}}" for name, w, al in cols)
-    out += [hdr, "  " + "-" * (len(hdr) - 2)]
-    pct = lambda e: f"{e.mean:.1%}"
+    cols += [("queue", 8, ">"), ("bottleneck sole/shift", 23, ">")]
+    rows = []
     for st in s.stations:
-        mark = " ◀" if st.id == s.bottleneck else ""
+        w = working if working > 0 else math.nan
         cells = [
             st.id,
             f"{st.capacity_per_hour:.1f}",
-            pct(st.utilisation),
-            pct(st.blocked),
-            pct(st.starved),
+            _pct(st.utilisation.mean / w),
+            _pct(st.blocked.mean / w),
+            _pct(st.starved.mean / w),
         ]
         if has_down:
-            cells.append(pct(st.down))
-        if has_off:
-            cells.append(pct(st.off_shift))
+            cells.append(_pct(st.down.mean / w))
         cells += [
             f"{st.avg_queue.mean:.2f}",
-            f"{st.oee.mean:.0%}",
-            f"{st.sole_bottleneck.mean:.0%} / {st.shifting_bottleneck.mean:.0%}",
+            f"{st.sole_bottleneck.mean:.0%} / {st.shifting_bottleneck.mean:.0%}"
+            + (" ◀" if st.id == s.bottleneck else ""),
         ]
-        out.append(
-            "  " + "".join(f"{c:{al}{w}}" for c, (_, w, al) in zip(cells, cols, strict=True)) + mark
-        )
-    if s.scrap_rate.mean > 0:
-        out.append("")
-        out.append(f"  Scrap: {_fmt(s.scrap_rate, 1, True)} of finished jobs")
+        rows.append(cells)
+    out += ["", "  Where the time goes" + (" (share of working time)" if has_cal else "")]
+    out += _table(cols, rows)
+
+    # OEE
+    cols = [
+        ("station", 12, "<"),
+        ("availability", 14, ">"),
+        ("performance", 13, ">"),
+        ("quality", 10, ">"),
+        ("OEE", 16, ">"),
+    ]
+    rows = [
+        [
+            st.id,
+            _pct(st.availability.mean),
+            _pct(st.performance.mean),
+            _pct(st.quality.mean),
+            _fmt(st.oee, 1, True),
+        ]
+        for st in s.stations
+    ]
+    out += ["", "  OEE = availability x performance x quality (working hours)"]
+    out += _table(cols, rows)
     if s.bottleneck is not None and any(st.predicted_wait is not None for st in s.stations):
         out.append("")
         out.append("  Queue time per station: simulated vs Kingman/VUT prediction (min)")
         for st in s.stations:
             out.append(f"    {st.id:<12}{_fmt(st.avg_wait):>16}   vs {st.predicted_wait:8.2f}")
     out.append("")
-    out.append("  ± = 95% confidence half-width across replications; table shows means")
-    out.append("  OEE = availability x performance x quality, over working hours")
+    out.append("  ± = 95% confidence half-width across replications; tables show means")
+    out.append("  performance loss = time up but starved or blocked (speed losses not modelled)")
     out.append(
         "  bottleneck sole/shift = share of time the station limited the line alone / in a hand-over"
     )

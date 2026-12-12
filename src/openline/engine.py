@@ -8,6 +8,7 @@ machine); room in the next station is modelled as one of those b + c slots.
 
 from __future__ import annotations
 
+import math
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -94,6 +95,14 @@ class StationStats:
     active_since: float | None = None
     active_periods: list[tuple[float, float]] = field(default_factory=list)
 
+    @property
+    def active_threshold(self) -> int:
+        """Machines that must be busy or down for the station to count as active.
+        All of them for small stations; 90% for big pools, where one machine
+        briefly blocked by a burst of completions should not hide a station
+        that is in fact limiting the line."""
+        return math.ceil(0.9 * self.machines - 1e-9)
+
     def averages(self):
         return (*self.state.values(), self.queue, self.wip)
 
@@ -141,7 +150,7 @@ class Machine:
             st.state[new].add(now, +1)
             self.state = new
         busy = st.state[MachineState.BUSY].value + st.state[MachineState.DOWN].value
-        active = busy >= st.machines
+        active = busy >= st.active_threshold
         if active and st.active_since is None:
             # A zero-length gap (job done, next job taken at the same instant)
             # does not end an active period: merge with the period just closed.
@@ -171,7 +180,10 @@ class StationResult:
     capacity_per_hour: float = 0.0
     scrapped: int = 0
     availability: float = 1.0  # OEE: (planned - down) / planned
-    performance: float = 0.0  # OEE: ideal time for the jobs processed / operating time
+    # OEE performance: busy / operating time. Speed losses are not modelled, so the
+    # performance loss is the time the machine was up but starved or blocked
+    # (Nakajima's "idling and minor stops"). NaN where undefined (no planned time).
+    performance: float = 0.0
     quality: float = 1.0  # OEE: good / processed
     sole_bottleneck: float = 0.0  # share of time this station was the sole bottleneck
     shifting_bottleneck: float = 0.0  # share of time it shared the bottleneck role
@@ -192,6 +204,8 @@ class ReplicationResult:
     released: int
     departed: int
     scrapped: int
+    scrapped_in_window: int
+    departed_in_window: int
     wip_at_end: int
     stations: list[StationResult]
     # Jobs counted where they physically are at the end (buffers + machines),
@@ -247,6 +261,7 @@ class _Sim:
         self.calendar = line.calendar
         self.machines: list[Machine] = []
         self.scrapped = 0
+        self.scrapped_in_window = 0
         self.system_wip = TimeAverage()
         self.wip_late = TimeAverage()  # reset at the middle of the window
         self.cycle_times: list[float] = []
@@ -370,7 +385,17 @@ class _Sim:
                     m.set_broken(env.now, True)
                     if self.hook:
                         self.hook(env.now, "breakdown", 0, self.line.stations[i].id)
-                    yield env.timeout(failures.ttr.sample(frng))
+                    # Repairs happen in working hours only, like the work itself.
+                    repair = failures.ttr.sample(frng)
+                    while repair > 1e-12:
+                        if cal is not None and not cal.is_open(env.now):
+                            yield from self._wait_for_shift(m)
+                            continue
+                        step = repair
+                        if cal is not None:
+                            step = min(step, cal.period_end(env.now) - env.now)
+                        yield env.timeout(step)
+                        repair -= step
                     m.set_broken(env.now, False)
                     if self.hook:
                         self.hook(env.now, "repaired", 0, self.line.stations[i].id)
@@ -437,6 +462,7 @@ class _Sim:
                     self.conwip.release(job.conwip)
                 if scrapped:
                     self.scrapped += 1
+                    self.scrapped_in_window += self.in_window
                     if hook:
                         hook(env.now, "scrap", job.id, sid)
                 else:
@@ -510,8 +536,6 @@ class _Sim:
             down = share[MachineState.DOWN]
             planned = 1.0 - share[MachineState.OFF_SHIFT]
             operating = planned - down
-            window_min = window_h * 60
-            ideal = s.process_time.mean * st.completed  # machine-minutes needed, ideal speed
             stations.append(
                 StationResult(
                     id=s.id,
@@ -527,9 +551,11 @@ class _Sim:
                     off_shift=share[MachineState.OFF_SHIFT],
                     capacity_per_hour=caps[k],
                     scrapped=st.scrapped,
-                    availability=operating / planned if planned > 0 else 0.0,
-                    performance=ideal / (c * window_min * operating) if operating > 0 else 0.0,
-                    quality=(st.completed - st.scrapped) / st.completed if st.completed else 1.0,
+                    availability=operating / planned if planned > 1e-12 else math.nan,
+                    performance=util / operating if operating > 1e-12 else math.nan,
+                    quality=(st.completed - st.scrapped) / st.completed
+                    if st.completed
+                    else math.nan,
                     sole_bottleneck=sole[k],
                     shifting_bottleneck=shifting[k],
                 )
@@ -546,6 +572,8 @@ class _Sim:
             released=self.released,
             departed=self.departed,
             scrapped=self.scrapped,
+            scrapped_in_window=self.scrapped_in_window,
+            departed_in_window=self.departed_in_window,
             wip_at_end=int(self.system_wip.value),
             jobs_present_at_end=sum(len(q.items) for q in self.queues) + self.on_machines,
             stations=stations,
