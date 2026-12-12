@@ -1,4 +1,4 @@
-import type { ApiError, Example, Line, SimulateResponse } from "./types";
+import type { ApiError, CompareResponse, Example, Line, Scenario, SimulateResponse } from "./types";
 
 const BASE = import.meta.env.VITE_API_BASE ?? "";
 
@@ -53,6 +53,15 @@ export function simulate(line: Line, signal?: AbortSignal): Promise<SimulateResp
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(line),
+    signal,
+  });
+}
+
+export function compare(scenarios: Scenario[], signal?: AbortSignal): Promise<CompareResponse> {
+  return call<CompareResponse>("/api/compare", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ scenarios }),
     signal,
   });
 }

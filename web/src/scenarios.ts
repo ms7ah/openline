@@ -1,0 +1,110 @@
+import { exportLine, label } from "./line";
+import type { CompareResponse, Line, Scenario, Station } from "./types";
+
+export const MAX_SCENARIOS = 4;
+
+/** A new scenario name not yet used, like "Scenario 2". */
+export function nextName(scenarios: Scenario[]): string {
+  const used = new Set(scenarios.map((s) => s.name));
+  for (let i = scenarios.length + 1; ; i++) if (!used.has(`Scenario ${i}`)) return `Scenario ${i}`;
+}
+
+/** Scenarios must share run settings (common random numbers need the same
+ * seed, horizon and replications). The baseline's settings win. */
+export function syncRun(scenarios: Scenario[], run: Line["run"]): Scenario[] {
+  return scenarios.map((s) => (s.line.run === run ? s : { ...s, line: { ...s.line, run } }));
+}
+
+export type QuickChange = "machine" | "buffer" | "faster";
+
+export function quickChange(line: Line, stationId: string, kind: QuickChange): { line: Line; name: string } | null {
+  const i = line.stations.findIndex((s) => s.id === stationId);
+  if (i < 0) return null;
+  const s = line.stations[i];
+  let next: Station;
+  let name: string;
+  if (kind === "machine") {
+    const m = s.machines ?? 1;
+    if (m >= 50) return null;
+    next = { ...s, machines: m + 1 };
+    name = `+1 machine at ${label(s)}`;
+  } else if (kind === "buffer") {
+    // the buffer that protects the bottleneck from starving is the one in front of it
+    if (s.buffer === null || s.buffer === undefined) return null;
+    next = { ...s, buffer: s.buffer * 2 || 2 };
+    name = `Buffer ×2 before ${label(s)}`;
+  } else {
+    const d = s.process_time;
+    const f = 0.9;
+    const scaled =
+      d.type === "deterministic"
+        ? { ...d, value: d.value * f }
+        : d.type === "uniform"
+          ? { ...d, low: d.low * f, high: d.high * f }
+          : d.type === "triangular"
+            ? { ...d, low: d.low * f, mode: d.mode * f, high: d.high * f }
+            : d.type === "exponential"
+              ? { ...d, mean: d.mean * f }
+              : { ...d, mean: d.mean * f, sd: d.sd * f };
+    next = { ...s, process_time: roundDist(scaled) };
+    name = `${label(s)} 10% faster`;
+  }
+  const stations = [...line.stations];
+  stations[i] = next;
+  return { line: { ...line, stations }, name: name.slice(0, 60) };
+}
+
+function roundDist<T extends object>(d: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(d)) out[k] = typeof v === "number" ? Math.round(v * 1000) / 1000 : v;
+  return out as T;
+}
+
+/** What a comparison depends on (names of stations and lines excluded). */
+export function compareKey(scenarios: Scenario[]): string {
+  return JSON.stringify(
+    scenarios.map((s) => ({
+      n: s.name,
+      l: { ...s.line, name: undefined, stations: s.line.stations.map((x) => ({ ...x, name: undefined })) },
+    })),
+  );
+}
+
+const csvCell = (v: unknown) => {
+  if (v === null || v === undefined) return "";
+  const t = String(v);
+  return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+};
+
+/** Long-format CSV: one row per scenario × measure, plus station rows. */
+export function compareCsv(res: CompareResponse): string {
+  const rows: unknown[][] = [
+    ["scenario", "station", "measure", "mean", "ci95_half_width", "delta_vs_baseline", "delta_ci95_half_width", "significant"],
+  ];
+  for (const sc of res.scenarios) {
+    const s = sc.summary;
+    for (const k of ["throughput_per_hour", "avg_cycle_time", "avg_wip"] as const) {
+      const d = sc.vs_baseline?.[k];
+      rows.push([
+        sc.name,
+        "",
+        k,
+        s[k].mean,
+        s[k].half_width,
+        d?.mean ?? "",
+        d?.half_width ?? "",
+        sc.vs_baseline ? sc.vs_baseline.significant[k] : "",
+      ]);
+    }
+    rows.push([sc.name, "", "bottleneck", s.bottleneck ?? "", "", "", "", ""]);
+    rows.push([sc.name, "", "scrap_rate", s.scrap_rate.mean, s.scrap_rate.half_width, "", "", ""]);
+    for (const st of s.stations)
+      for (const k of ["utilisation", "blocked", "starved", "down", "off_shift", "oee", "avg_queue", "sole_bottleneck"] as const)
+        rows.push([sc.name, st.id, k, st[k].mean, st[k].half_width, "", "", ""]);
+  }
+  return rows.map((r) => r.map(csvCell).join(",")).join("\n") + "\n";
+}
+
+export function scenariosJson(scenarios: Scenario[]): string {
+  return JSON.stringify({ scenarios: scenarios.map((s) => ({ name: s.name, line: JSON.parse(exportLine(s.line)) })) }, null, 2) + "\n";
+}

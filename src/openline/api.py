@@ -37,6 +37,10 @@ from .stats import Estimate, Summary, estimate, summarise
 MAX_VISITS = int(os.environ.get("OPENLINE_MAX_VISITS", "600000"))
 CPU_BUDGET_S = float(os.environ.get("OPENLINE_CPU_BUDGET_S", "15"))
 WALL_BUDGET_S = float(os.environ.get("OPENLINE_WALL_BUDGET_S", "45"))  # Vercel limit is 60 s
+# A comparison runs every scenario in one request, so it gets a larger total
+# budget (still inside the wall budget on Vercel: about 26 s at 58k visits/s).
+COMPARE_MAX_VISITS = int(os.environ.get("OPENLINE_COMPARE_MAX_VISITS", "1500000"))
+COMPARE_CPU_BUDGET_S = float(os.environ.get("OPENLINE_COMPARE_CPU_BUDGET_S", "36"))
 MAX_WIP = 100_000
 MAX_MACHINES = 500
 MAX_CONWIP = 5_000
@@ -152,9 +156,11 @@ def _hint(line: Line, visits: float, budget: float) -> str:
     )
 
 
-def _limits(t_cpu: float, t_wall: float) -> Limits:
+def _limits(t_cpu: float, t_wall: float, cpu_budget: float | None = None) -> Limits:
     return Limits(
-        cpu_deadline=t_cpu + CPU_BUDGET_S, wall_deadline=t_wall + WALL_BUDGET_S, max_wip=MAX_WIP
+        cpu_deadline=t_cpu + (CPU_BUDGET_S if cpu_budget is None else cpu_budget),
+        wall_deadline=t_wall + WALL_BUDGET_S,
+        max_wip=MAX_WIP,
     )
 
 
@@ -377,6 +383,8 @@ def health() -> dict[str, Any]:
         "version": __version__,
         "max_visits": MAX_VISITS,
         "cpu_budget_s": CPU_BUDGET_S,
+        "compare_max_visits": COMPARE_MAX_VISITS,
+        "compare_cpu_budget_s": COMPARE_CPU_BUDGET_S,
     }
 
 
@@ -434,23 +442,37 @@ def _simulate(line: Line, trace_points: int) -> Response:
 
 
 @app.post("/api/compare", response_model=CompareResponse)
-def compare(req: CompareRequest) -> Response:
-    # the budget is shared: each scenario may use its share of it
-    share = MAX_VISITS / len(req.scenarios)
-    for s in req.scenarios:
-        _fits(
-            s.line,
-            share,
-            who=f"Scenario '{s.name}' (limit shared by {len(req.scenarios)} scenarios)",
+def compare(
+    req: CompareRequest,
+    trace_points: Annotated[int, Query(ge=0, le=MAX_TRACE_POINTS)] = 0,
+) -> Response:
+    # each scenario must fit a single run, and all of them the comparison budget
+    visits = [_fits(s.line, MAX_VISITS, who=f"Scenario '{s.name}'") for s in req.scenarios]
+    total = sum(visits)
+    if total > COMPARE_MAX_VISITS:
+        reps = req.scenarios[0].line.run.replications
+        reps_ok = int(COMPARE_MAX_VISITS // (total / reps))
+        fix = (
+            f"use at most {reps_ok} replications (Run settings)"
+            if reps_ok >= 2
+            else "use fewer scenarios, fewer replications or a shorter horizon"
+        )
+        raise RunTooLarge(
+            f"These {len(req.scenarios)} scenarios are too large to compare in the web version: "
+            f"about {total:,.0f} station visits together, limit {COMPARE_MAX_VISITS:,.0f}. "
+            f"To fit, {fix}."
         )
     t0 = time.perf_counter()
-    limits = _limits(time.thread_time(), t0)
-    runs = [_run_reps(s.line, limits, False, who=f"Scenario '{s.name}'") for s in req.scenarios]
+    limits = _limits(time.thread_time(), t0, COMPARE_CPU_BUDGET_S)
+    runs = [
+        _run_reps(s.line, limits, trace_points > 0, who=f"Scenario '{s.name}'")
+        for s in req.scenarios
+    ]
     base = req.scenarios[0].line
     results = [
         ScenarioResult(
             name=s.name,
-            summary=summarise(s.line, reps),
+            summary=summarise(s.line, reps, trace_points=trace_points),
             vs_baseline=None if i == 0 else _delta(runs[0], reps),
             notes=[] if i == 0 else _crn_notes(base, s.line),
         )
