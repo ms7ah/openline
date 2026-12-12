@@ -17,3 +17,10 @@ export function est(e: Estimate, digits = 2, asPct = false): string {
   if (e.half_width === null) return f(e.mean);
   return `${f(e.mean)} ± ${asPct ? (e.half_width * 100).toFixed(digits) : num(e.half_width, digits)}`;
 }
+
+/** Digits that keep about three significant figures for small values. */
+export function autoDigits(x: number | null | undefined, base = 2): number {
+  if (x === null || x === undefined || !Number.isFinite(x) || x === 0) return base;
+  const a = Math.abs(x);
+  return a >= 1 ? base : Math.min(4, Math.max(base, 2 - Math.floor(Math.log10(a))));
+}

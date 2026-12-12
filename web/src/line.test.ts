@@ -21,10 +21,10 @@ describe("import / export", () => {
   it("round-trips every example exactly", () => {
     for (const f of readdirSync(EXAMPLES)) {
       const text = readFileSync(join(EXAMPLES, f), "utf8");
-      const line = parseLine(text);
+      const { line } = parseLine(text);
       expect(JSON.parse(exportLine(line))).toEqual(JSON.parse(text));
       // and exporting what was imported again changes nothing
-      expect(exportLine(parseLine(exportLine(line)))).toBe(exportLine(line));
+      expect(exportLine(parseLine(exportLine(line)).line)).toBe(exportLine(line));
     }
   });
 

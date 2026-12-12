@@ -165,7 +165,7 @@ def _empirical_warnings(line: Line, reps: list[ReplicationResult]) -> list[str]:
             range(len(line.stations)),
             key=lambda i: float(np.mean([r.stations[i].avg_queue for r in reps])),
         )
-        where = f"The longest queue is in front of '{line.stations[worst].id}'."
+        where = f"The longest queue is in front of '{line.stations[worst].label}'."
         if rise.mean > level:
             msg = (
                 f"WIP kept growing through the run (average {level:.1f} in the first half, "
@@ -211,7 +211,7 @@ def _relaxation_warnings(line: Line, reps: list[ReplicationResult]) -> list[str]
             continue
         relax = (s.process_time.mean / s.machines) / (1 - math.sqrt(u)) ** 2
         if 10 * relax > window and (worst is None or relax > worst[1]):
-            worst = (s.id, relax, u)
+            worst = (s.label, relax, u)
     if worst is None:
         return []
     sid, relax, u = worst

@@ -22,7 +22,8 @@ import { share, STATE_COLORS, STATES } from "../palette";
 import type { Selection } from "../selection";
 import type { Line, Station, StationSummary, Summary } from "../types";
 
-const GAP = 222;
+const GAP = 252;
+const CARD_W = 172;
 const Y = 0;
 
 type StationData = {
@@ -63,6 +64,12 @@ const StationCard = memo(function StationCard({ data }: NodeProps<StationNode>) 
     <div
       className={`node station${selected ? " is-selected" : ""}${bottleneck ? " is-bottleneck" : ""}${error ? " is-error" : ""}`}
       onClick={() => data.onSelect({ kind: "station", index })}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          data.onSelect({ kind: "station", index });
+        }
+      }}
       role="button"
       aria-label={`Station ${label(s)}${bottleneck ? ", bottleneck" : ""}`}
     >
@@ -89,7 +96,9 @@ const StationCard = memo(function StationCard({ data }: NodeProps<StationNode>) 
             })}
           </div>
           <div className="node-stats">
-            <span>{pct(r.utilisation.mean, 0)} busy</span>
+            <span title={r.off_shift.mean ? "Share of working time" : undefined}>
+              {pct((r.utilisation.mean ?? 0) / Math.max(1e-9, 1 - (r.off_shift.mean ?? 0)), 0)} busy
+            </span>
             <span>OEE {pct(r.oee.mean, 0)}</span>
           </div>
         </>
@@ -197,7 +206,7 @@ function layout(p: CanvasProps): AnyNode[] {
   ];
   line.stations.forEach((s, i) => {
     nodes.push({
-      id: `st:${s.id}`,
+      id: `st:${i}`,
       type: "station",
       position: { x: 170 + i * GAP, y: Y },
       data: {
@@ -217,6 +226,7 @@ function layout(p: CanvasProps): AnyNode[] {
     position: { x: 170 + n * GAP + 10, y: Y + 34 },
     draggable: false,
     selectable: false,
+    style: { pointerEvents: "all" },
     data: { onAdd: p.onAdd },
   });
   nodes.push({
@@ -230,7 +240,7 @@ function layout(p: CanvasProps): AnyNode[] {
 }
 
 function edgesFor(p: CanvasProps): Edge<BufferEdgeData>[] {
-  const ids = ["__source", ...p.line.stations.map((s) => `st:${s.id}`), "__sink"];
+  const ids = ["__source", ...p.line.stations.map((_s, i) => `st:${i}`), "__sink"];
   const showFirst = p.line.source?.type === "arrivals";
   return ids.slice(0, -1).map((a, k) => {
     const st = p.line.stations[k];
@@ -255,7 +265,7 @@ function edgesFor(p: CanvasProps): Edge<BufferEdgeData>[] {
 export function Canvas(p: CanvasProps) {
   const [nodes, setNodes, onNodesChange] = useNodesState<AnyNode>(layout(p));
   const edges = useMemo(() => edgesFor(p), [p]);
-  const { fitView } = useReactFlow();
+  const { fitView, getViewport, setViewport } = useReactFlow();
 
   useEffect(() => {
     setNodes(layout(p));
@@ -263,18 +273,25 @@ export function Canvas(p: CanvasProps) {
 
   const count = p.line.stations.length;
   useEffect(() => {
-    const t = setTimeout(() => fitView({ padding: 0.12, maxZoom: 1.15, duration: 250 }), 30);
+    // fit, but never so small that cards become unreadable: a long line starts
+    // at the left edge and pans
+    const t = setTimeout(async () => {
+      await fitView({ padding: 0.12, minZoom: 0.72, maxZoom: 1.15 });
+      const vp = getViewport();
+      if (vp.zoom <= 0.721) setViewport({ x: 24, y: vp.y, zoom: vp.zoom });
+    }, 30);
     return () => clearTimeout(t);
-  }, [count, fitView]);
+  }, [count, fitView, getViewport, setViewport]);
 
   const onDragStop = useCallback(
     (_: unknown, node: AnyNode) => {
       if (node.type !== "station") return;
       const from = (node as StationNode).data.index;
-      // new index = number of other stations whose slot centre is left of the drop point
+      // new index = number of other stations whose centre is left of the dragged card's centre
+      const centre = node.position.x + CARD_W / 2;
       let to = 0;
       p.line.stations.forEach((_s, i) => {
-        if (i !== from && 170 + i * GAP < node.position.x) to++;
+        if (i !== from && 170 + i * GAP + CARD_W / 2 < centre) to++;
       });
       if (to !== from) p.onReorder(from, to);
       else setNodes(layout(p));
@@ -293,8 +310,7 @@ export function Canvas(p: CanvasProps) {
       onPaneClick={() => p.onSelect(null)}
       nodesConnectable={false}
       deleteKeyCode={null}
-      fitView
-      fitViewOptions={{ padding: 0.12, maxZoom: 1.15 }}
+      edgesFocusable={false}
       minZoom={0.2}
       maxZoom={1.6}
       proOptions={{ hideAttribution: false }}

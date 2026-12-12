@@ -24,10 +24,10 @@ function Tooltip({ x, y, children, width }: { x: number; y: number; width: numbe
   );
 }
 
-export function Legend() {
+export function Legend({ states = STATES }: { states?: readonly (typeof STATES)[number][] }) {
   return (
     <ul className="legend" aria-label="Legend">
-      {STATES.map((k) => (
+      {states.map((k) => (
         <li key={k}>
           <span className="swatch" style={{ background: STATE_COLORS[k] }} />
           {STATE_LABELS[k]}
@@ -38,7 +38,29 @@ export function Legend() {
 }
 
 /** Horizontal 100% stacked bars: where each station's time goes. */
-export function UtilisationBars({ stations, bottleneck }: { stations: StationSummary[]; bottleneck: string | null }) {
+export function UtilisationBars({
+  stations,
+  bottleneck,
+  workingOnly = false,
+}: {
+  stations: StationSummary[];
+  bottleneck: string | null;
+  workingOnly?: boolean;
+}) {
+  const states = workingOnly ? STATES.filter((k) => k !== "off_shift") : STATES;
+  // share of working time: renormalise without the off-shift part
+  const val = (s: StationSummary, k: (typeof STATES)[number]) => {
+    const v = share(s, k).mean ?? 0;
+    if (!workingOnly) return v;
+    const work = 1 - (s.off_shift.mean ?? 0);
+    return work > 0 ? v / work : 0;
+  };
+  const hw = (s: StationSummary, k: (typeof STATES)[number]) => {
+    const v = share(s, k).half_width;
+    if (v === null) return null;
+    const work = workingOnly ? 1 - (s.off_shift.mean ?? 0) : 1;
+    return work > 0 ? v / work : null;
+  };
   const [ref, width] = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<{ i: number; k: (typeof STATES)[number]; x: number; y: number } | null>(null);
   const labelW = 120;
@@ -48,7 +70,7 @@ export function UtilisationBars({ stations, bottleneck }: { stations: StationSum
   const h = stations.length * rowH + 8;
   return (
     <div className="chart" ref={ref} onMouseLeave={() => setHover(null)}>
-      <Legend />
+      <Legend states={states} />
       <svg width={width} height={h} role="img" aria-label="Share of time per station: busy, blocked, starved, down, off shift">
         {stations.map((s, i) => {
           let x = labelW;
@@ -60,8 +82,8 @@ export function UtilisationBars({ stations, bottleneck }: { stations: StationSum
                 {s.name.length > 14 ? s.name.slice(0, 13) + "…" : s.name}
               </text>
               {isBn && <circle cx={labelW - 10} cy={y + barH / 2} r={3} fill={ACCENT} />}
-              {STATES.map((k) => {
-                const v = share(s, k).mean ?? 0;
+              {states.map((k) => {
+                const v = val(s, k);
                 const w = v * plotW;
                 const seg = { x, w };
                 x += w;
@@ -92,10 +114,9 @@ export function UtilisationBars({ stations, bottleneck }: { stations: StationSum
           <strong>{stations[hover.i].name}</strong>
           <br />
           <span className="swatch" style={{ background: STATE_COLORS[hover.k] }} /> {STATE_LABELS[hover.k]}{" "}
-          {pct(share(stations[hover.i], hover.k).mean)}
-          {share(stations[hover.i], hover.k).half_width !== null && (
-            <> ± {((share(stations[hover.i], hover.k).half_width ?? 0) * 100).toFixed(1)}</>
-          )}
+          {pct(val(stations[hover.i], hover.k))}
+          {hw(stations[hover.i], hover.k) !== null && <> ± {((hw(stations[hover.i], hover.k) ?? 0) * 100).toFixed(1)} pt</>}
+          {workingOnly && <span className="muted"> of working time</span>}
         </Tooltip>
       )}
     </div>
@@ -117,7 +138,11 @@ export function WipChart({ trace, warmup, horizon }: { trace: [number, number][]
   const m = { l: 40, r: 12, t: 10, b: 26 };
   const pw = width - m.l - m.r;
   const ph = h - m.t - m.b;
-  const ymax = niceMax(Math.max(1, ...trace.map((p) => p[1])));
+  const peak = Math.max(1, ...trace.map((p) => p[1]));
+  const step = Math.max(1, niceMax(peak / 4));
+  const ymax = Math.max(step, Math.ceil(peak / step) * step);
+  const ticks: number[] = [];
+  for (let v = 0; v <= ymax + 1e-9; v += step) ticks.push(v);
   const sx = (t: number) => m.l + (t / horizon) * pw;
   const sy = (v: number) => m.t + ph - (v / ymax) * ph;
   let d = "";
@@ -148,11 +173,11 @@ export function WipChart({ trace, warmup, horizon }: { trace: [number, number][]
             warm-up
           </text>
         )}
-        {[0, 0.5, 1].map((f) => (
-          <g key={f}>
-            <line x1={m.l} x2={m.l + pw} y1={sy(f * ymax)} y2={sy(f * ymax)} className="grid" />
-            <text x={m.l - 6} y={sy(f * ymax) + 4} textAnchor="end" className="axis-label">
-              {num(f * ymax, 0)}
+        {ticks.map((v) => (
+          <g key={v}>
+            <line x1={m.l} x2={m.l + pw} y1={sy(v)} y2={sy(v)} className="grid" />
+            <text x={m.l - 6} y={sy(v) + 4} textAnchor="end" className="axis-label">
+              {num(v, Number.isInteger(step) ? 0 : 1)}
             </text>
           </g>
         ))}

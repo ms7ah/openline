@@ -1,4 +1,5 @@
-import { failureMeans, label } from "../line";
+import { useEffect, useRef } from "react";
+import { failureMeans, fieldLabel, label, type FieldError } from "../line";
 import type { Selection } from "../selection";
 import type { Line, Period, Source, Station } from "../types";
 import { DistributionField, NumberField, Select, TextField, Toggle } from "./fields";
@@ -6,27 +7,30 @@ import { DistributionField, NumberField, Select, TextField, Toggle } from "./fie
 export interface InspectorProps {
   line: Line;
   selection: Selection;
-  errors: { field: string; message: string }[];
-  onChange: (line: Line) => void;
+  errors: FieldError[];
+  onChange: (line: Line, mergeKey?: string) => void;
   onSelect: (s: Selection) => void;
   onRemove: (index: number) => void;
   onDuplicate: (index: number) => void;
   onMove: (from: number, to: number) => void;
 }
 
-function Errors({ errors, prefix }: { errors: { field: string; message: string }[]; prefix: string }) {
+function Errors({ errors, prefix, line }: { errors: FieldError[]; prefix: string; line: Line }) {
   const mine = errors.filter((e) => e.field === prefix || e.field.startsWith(prefix + "."));
   if (!mine.length) return null;
   return (
     <ul className="inline-errors" role="alert">
       {mine.map((e, i) => (
         <li key={i}>
-          <code>{e.field.slice(prefix.length + 1) || prefix}</code> {e.message}
+          <strong>{fieldLabel(e.field, line).split(" › ").slice(prefix.startsWith("stations") ? 1 : 0).join(" › ") || "Line"}</strong>
+          : {e.message}
         </li>
       ))}
     </ul>
   );
 }
+
+const errAt = (errors: FieldError[], field: string) => errors.find((e) => e.field === field)?.message;
 
 function StationPanel(p: InspectorProps & { index: number; focusBuffer: boolean }) {
   const s = p.line.stations[p.index];
@@ -34,8 +38,10 @@ function StationPanel(p: InspectorProps & { index: number; focusBuffer: boolean 
   const update = (patch: Partial<Station>) => {
     const stations = [...p.line.stations];
     stations[p.index] = { ...s, ...patch };
-    p.onChange({ ...p.line, stations });
+    p.onChange({ ...p.line, stations }, `st${p.index}:${Object.keys(patch).join(",")}`);
   };
+  const at = `stations.${p.index}`;
+  const E = (f: string) => errAt(p.errors, `${at}.${f}`);
   const fm = s.failures ? failureMeans(s.failures) : null;
   const idTaken = p.line.stations.some((o, i) => i !== p.index && o.id === s.id);
   return (
@@ -44,16 +50,23 @@ function StationPanel(p: InspectorProps & { index: number; focusBuffer: boolean 
         <span className="kicker">Station {String(p.index + 1).padStart(2, "0")}</span>
         <h2>{label(s)}</h2>
       </div>
-      <Errors errors={p.errors} prefix={`stations.${p.index}`} />
+      <Errors errors={p.errors} prefix={at} line={p.line} />
       <TextField label="Name" value={s.name ?? ""} placeholder={s.id} maxLength={60} onChange={(v) => update({ name: v || null })} />
       <TextField
         label="Id"
         value={s.id}
         maxLength={40}
         onChange={(v) => update({ id: v })}
-        hint={idTaken ? "Another station already uses this id" : "Keep it fixed when comparing scenarios"}
+        error={E("id") ?? (idTaken ? "Another station already uses this id" : undefined)}
+        hint="Keep it fixed when comparing scenarios"
       />
-      <DistributionField label="Process time" value={s.process_time} onChange={(d) => update({ process_time: d })} />
+      <DistributionField
+        label="Process time"
+        value={s.process_time}
+        onChange={(d) => update({ process_time: d })}
+        errors={p.errors}
+        at={`${at}.process_time`}
+      />
       <div className="row">
         <NumberField
           label="Parallel machines"
@@ -61,6 +74,7 @@ function StationPanel(p: InspectorProps & { index: number; focusBuffer: boolean 
           min={1}
           max={50}
           value={s.machines ?? 1}
+          error={E("machines")}
           onChange={(v) => update({ machines: v })}
         />
       </div>
@@ -79,6 +93,7 @@ function StationPanel(p: InspectorProps & { index: number; focusBuffer: boolean 
             value={s.buffer}
             unit="jobs"
             autoFocus={p.focusBuffer}
+            error={E("buffer")}
             onChange={(v) => update({ buffer: v })}
             hint={
               p.index === 0
@@ -104,6 +119,7 @@ function StationPanel(p: InspectorProps & { index: number; focusBuffer: boolean 
               unit="min"
               min={0.01}
               value={fm.mtbf}
+              error={E("failures.mtbf")}
               onChange={(v) => update({ failures: { mtbf: v, mttr: fm.mttr } })}
               hint="Mean operating time between failures"
             />
@@ -112,6 +128,7 @@ function StationPanel(p: InspectorProps & { index: number; focusBuffer: boolean 
               unit="min"
               min={0.0001}
               value={fm.mttr}
+              error={E("failures.mttr")}
               onChange={(v) => update({ failures: { mtbf: fm.mtbf, mttr: v } })}
               hint="Mean time to repair"
             />
@@ -127,6 +144,7 @@ function StationPanel(p: InspectorProps & { index: number; focusBuffer: boolean 
         min={0}
         max={99}
         value={Math.round((s.scrap ?? 0) * 1000) / 10}
+        error={E("scrap")}
         onChange={(v) => update({ scrap: v / 100 })}
         hint="Share of jobs scrapped after processing here"
       />
@@ -148,14 +166,14 @@ function StationPanel(p: InspectorProps & { index: number; focusBuffer: boolean 
 
 function SourcePanel(p: InspectorProps) {
   const src: Source = p.line.source ?? { type: "saturated" };
-  const set = (source: Source) => p.onChange({ ...p.line, source });
+  const set = (source: Source) => p.onChange({ ...p.line, source }, "source");
   return (
     <div className="panel-body">
       <div className="panel-title">
         <span className="kicker">Release</span>
         <h2>How work enters the line</h2>
       </div>
-      <Errors errors={p.errors} prefix="source" />
+      <Errors errors={p.errors} prefix="source" line={p.line} />
       <Select
         label="Policy"
         value={src.type}
@@ -182,6 +200,8 @@ function SourcePanel(p: InspectorProps) {
           label="Time between arrivals"
           value={src.interarrival}
           onChange={(d) => set({ type: "arrivals", interarrival: d })}
+          errors={p.errors}
+          at="source.interarrival"
         />
       )}
       {src.type === "conwip" && (
@@ -192,6 +212,7 @@ function SourcePanel(p: InspectorProps) {
           max={5000}
           unit="jobs"
           value={src.wip}
+          error={errAt(p.errors, "source.wip")}
           onChange={(v) => set({ type: "conwip", wip: v })}
           hint="A new job is released only when one leaves"
         />
@@ -217,10 +238,10 @@ const PRESETS: Record<string, Period[]> = {
 function RunPanel(p: InspectorProps) {
   const run = p.line.run ?? {};
   const setRun = (patch: Partial<NonNullable<Line["run"]>>) =>
-    p.onChange({ ...p.line, run: { ...run, ...patch } });
+    p.onChange({ ...p.line, run: { ...run, ...patch } }, `run:${Object.keys(patch).join(",")}`);
   const periods = p.line.calendar?.periods ?? null;
   const setPeriods = (ps: Period[] | null) =>
-    p.onChange({ ...p.line, calendar: ps ? { periods: ps } : null });
+    p.onChange({ ...p.line, calendar: ps ? { periods: ps } : null }, "calendar");
   const horizon = run.horizon ?? 9600;
   return (
     <div className="panel-body">
@@ -228,15 +249,16 @@ function RunPanel(p: InspectorProps) {
         <span className="kicker">Run</span>
         <h2>Settings</h2>
       </div>
-      <Errors errors={p.errors} prefix="run" />
-      <Errors errors={p.errors} prefix="calendar" />
-      <TextField label="Line name" value={p.line.name ?? ""} maxLength={80} onChange={(v) => p.onChange({ ...p.line, name: v })} />
+      <Errors errors={p.errors} prefix="run" line={p.line} />
+      <Errors errors={p.errors} prefix="calendar" line={p.line} />
+      <TextField label="Line name" value={p.line.name ?? ""} maxLength={80} onChange={(v) => p.onChange({ ...p.line, name: v }, "name")} />
       <div className="row">
         <NumberField
           label="Horizon"
           unit="min"
           min={1}
           value={horizon}
+          error={errAt(p.errors, "run.horizon")}
           onChange={(v) => setRun({ horizon: v })}
           hint={`${(horizon / 60).toFixed(0)} h, ${(horizon / 1440).toFixed(1)} days`}
         />
@@ -245,6 +267,7 @@ function RunPanel(p: InspectorProps) {
           unit="min"
           min={0}
           value={run.warmup ?? 480}
+          error={errAt(p.errors, "run.warmup")}
           onChange={(v) => setRun({ warmup: v })}
           hint="Excluded from results"
         />
@@ -256,6 +279,7 @@ function RunPanel(p: InspectorProps) {
           min={1}
           max={1000}
           value={run.replications ?? 30}
+          error={errAt(p.errors, "run.replications")}
           onChange={(v) => setRun({ replications: v })}
           hint="More gives tighter ± intervals"
         />
@@ -315,19 +339,29 @@ function RunPanel(p: InspectorProps) {
 
 export function Inspector(p: InspectorProps) {
   const sel = p.selection;
+  const ref = useRef<HTMLElement>(null);
+  const key = sel?.kind === "station" ? `st${sel.index}` : (sel?.kind ?? "run");
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollTop = 0;
+    // stacked layout: bring the panel into view when something is selected
+    if (window.matchMedia("(max-width: 900px)").matches && sel) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stationOk = sel?.kind === "station" && !!p.line.stations[sel.index];
   return (
-    <aside className="inspector" aria-label="Properties">
+    <aside className="inspector" aria-label="Properties" ref={ref}>
       <nav className="tabs">
         <button className={sel?.kind === "source" ? "on" : ""} onClick={() => p.onSelect({ kind: "source" })}>
           Release
         </button>
         <button
-          className={sel?.kind === "station" ? "on" : ""}
+          className={stationOk ? "on" : ""}
           onClick={() => p.onSelect({ kind: "station", index: sel?.kind === "station" ? sel.index : 0 })}
         >
           Station
         </button>
-        <button className={!sel || sel.kind === "run" ? "on" : ""} onClick={() => p.onSelect({ kind: "run" })}>
+        <button className={!stationOk && sel?.kind !== "source" ? "on" : ""} onClick={() => p.onSelect({ kind: "run" })}>
           Run
         </button>
       </nav>
