@@ -98,6 +98,16 @@ class Line(_Strict):
         ids = [s.id for s in self.stations]
         if len(set(ids)) != len(ids):
             raise ValueError("station ids must be unique")
+        # Zero-time loops would make the simulation run forever at one instant.
+        src = self.source
+        if isinstance(src, ArrivalSource) and src.interarrival.mean <= 0:
+            raise ValueError("interarrival time must have a mean above zero")
+        if isinstance(src, SaturatedSource) and self.stations[0].process_time.mean <= 0:
+            raise ValueError(
+                "with a saturated source the first station's process time must be above zero"
+            )
+        if isinstance(src, ConwipSource) and all(s.process_time.mean <= 0 for s in self.stations):
+            raise ValueError("with CONWIP at least one station needs a process time above zero")
         return self
 
     def warnings(self) -> list[str]:

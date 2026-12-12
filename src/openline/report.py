@@ -30,39 +30,57 @@ PENNY_C = [1, 2, 6, 2]
 # --- studies --------------------------------------------------------------------
 
 
-def _coverage_one(args) -> tuple[float, float, float, float]:
-    seed, reps = args
-    mm1 = _line([{"process_time": _exp(1.0)}], _arrivals(1 / 0.8), 20_500, 500, reps, seed)
-    s1, _ = run(mm1)
-    k = _line(
-        [{"process_time": _exp(1.0), "buffer": 4}],
-        _arrivals(1 / 0.9),
-        10_500,
+COVERAGE_CASES = {
+    # key: (label, rho, K or None, horizon after warm-up, warm-up)
+    "mm1": (
+        "M/M/1 time in system, rho = 0.8, ~16,000 jobs per replication",
+        0.8,
+        None,
+        20_000,
         500,
-        reps,
-        seed + 1_000_000,
-    )
-    s2, _ = run(k)
-    return (
-        s1.avg_cycle_time.mean,
-        s1.avg_cycle_time.half_width,
-        s2.loss_probability.mean,
-        s2.loss_probability.half_width,
-    )
+    ),
+    "mm1k": (
+        "M/M/1/5 loss probability, rho = 0.9, ~9,000 jobs per replication",
+        0.9,
+        5,
+        10_000,
+        500,
+    ),
+    "short": (
+        "M/M/1 time in system, rho = 0.95, short run (~1,900 jobs, 50 min warm-up)",
+        0.95,
+        None,
+        2_000,
+        50,
+    ),
+}
+
+
+def _coverage_one(args) -> dict[str, tuple[float, float]]:
+    seed, reps = args
+    out = {}
+    for j, (key, (_, rho, K, h, wu)) in enumerate(COVERAGE_CASES.items()):
+        st = {"process_time": _exp(1.0)} | ({"buffer": K - 1} if K else {})
+        line = _line([st], _arrivals(1 / rho), h + wu, wu, reps, seed + 1_000_000 * j)
+        s, _ = run(line)
+        e = s.loss_probability if K else s.avg_cycle_time
+        out[key] = (e.mean, e.half_width)
+    return out
 
 
 def coverage_study(n: int = 200, reps: int = 10) -> dict:
     with ProcessPoolExecutor() as ex:
         res = list(ex.map(_coverage_one, [(1000 + i, reps) for i in range(n)]))
-    arr = np.array(res)
-    w_true = A.mm1(0.8, 1.0).W
-    p_true = A.mm1k(0.9, 1.0, 5).loss_probability
-    return {
-        "n": n,
-        "reps": reps,
-        "mm1": {"true": w_true, "mean": arr[:, 0], "hw": arr[:, 1]},
-        "mm1k": {"true": p_true, "mean": arr[:, 2], "hw": arr[:, 3]},
-    }
+    out: dict = {"n": n, "reps": reps}
+    for key, (label, rho, K, _, _) in COVERAGE_CASES.items():
+        true = A.mm1k(rho, 1.0, K).loss_probability if K else A.mm1(rho, 1.0).W
+        out[key] = {
+            "label": label,
+            "true": true,
+            "mean": np.array([r[key][0] for r in res]),
+            "hw": np.array([r[key][1] for r in res]),
+        }
+    return out
 
 
 def _fp_one(args):
@@ -229,40 +247,65 @@ def chart_factory_physics(study: dict, path: Path) -> None:
 def chart_coverage(study: dict, path: Path, show: int = 100) -> None:
     import matplotlib.pyplot as plt
 
-    d = study["mm1"]
-    true, mean, hw = d["true"], d["mean"][:show], d["hw"][:show]
-    covered = np.abs(mean - true) <= hw
-    fig, ax = plt.subplots(figsize=(10, 3.6), dpi=110)
-    _style(ax)
-    ax.grid(False)
-    for i, (m, h, ok) in enumerate(zip(mean, hw, covered, strict=True)):
-        ax.plot(
-            [i, i],
-            [m - h, m + h],
-            color=BLUE if ok else MISS,
-            lw=2 if ok else 2.4,
-            solid_capstyle="round",
+    panels = [
+        ("mm1", "Long run, rho = 0.8: intervals are honest"),
+        ("short", "Short run, rho = 0.95: the line never settles, intervals are biased low"),
+    ]
+    fig, axes = plt.subplots(2, 1, figsize=(10, 6), dpi=110)
+    for ax, (key, title) in zip(axes, panels, strict=True):
+        d = study[key]
+        true, mean, hw = d["true"], d["mean"][:show], d["hw"][:show]
+        covered = np.abs(mean - true) <= hw
+        _style(ax)
+        ax.grid(False)
+        for i, (m, h, ok) in enumerate(zip(mean, hw, covered, strict=True)):
+            ax.plot(
+                [i, i],
+                [m - h, m + h],
+                color=BLUE if ok else MISS,
+                lw=2 if ok else 2.4,
+                solid_capstyle="round",
+            )
+        ax.axhline(true, color=INK, lw=1)
+        cov_all = float(np.mean(np.abs(d["mean"] - true) <= d["hw"]))
+        ax.set_title(
+            f"{title}. {cov_all:.0%} of {study['n']} contain the true value.",
+            color=INK,
+            fontsize=10,
+            loc="left",
         )
-    ax.axhline(true, color=INK, lw=1)
-    ax.set_yticks(sorted(set(ax.get_yticks()) | {true}))
-    n_all = study["n"]
-    cov_all = float(np.mean(np.abs(d["mean"] - true) <= d["hw"]))
-    ax.set_title(
-        f"{show} independent 95% confidence intervals for M/M/1 time in system (rho = 0.8). "
-        f"Red: misses. Across all {n_all}: {cov_all:.1%} contain the true value.",
-        color=INK,
-        fontsize=10,
-        loc="left",
+        ax.set_yticks(sorted(set(ax.get_yticks()) | {true}))
+        ax.set_ylabel(f"W (min); line = exact {true:g}", color=INK2, fontsize=9)
+        ax.set_xlim(-1, show)
+    axes[-1].set_xlabel(
+        f"independent experiment ({study['reps']} replications each); red = interval misses",
+        color=INK2,
+        fontsize=9,
     )
-    ax.set_xlabel("independent experiment (10 replications each)", color=INK2, fontsize=9)
-    ax.set_ylabel(f"W (min); black line = true value {true:g}", color=INK2, fontsize=9)
-    ax.set_xlim(-1, show)
+    fig.suptitle(
+        "Do the 95% confidence intervals contain the true value 95% of the time?",
+        x=0.01,
+        ha="left",
+        color=INK,
+        fontsize=12,
+    )
     fig.tight_layout()
     fig.savefig(path, format="svg")
     plt.close(fig)
 
 
 # --- markdown -------------------------------------------------------------------
+
+
+def _binom_range(n: int, p: float) -> tuple[int, int]:
+    """Central 95% range of a Binomial(n, p) count."""
+    from math import comb
+
+    pmf = [comb(n, k) * p**k * (1 - p) ** (n - k) for k in range(n + 1)]
+    cdf = np.cumsum(pmf)
+    lo = int(np.searchsorted(cdf, 0.025))
+    hi = int(np.searchsorted(cdf, 0.975))
+    return lo, hi
 
 
 def _fmt(x: float) -> str:
@@ -294,14 +337,14 @@ def render_markdown(rows: list[Check], profile: str, cov: dict, chart_dir: str) 
         "V10": "Conservation of jobs",
     }
     cov_lines = []
-    for key, label in (
-        ("mm1", "M/M/1 time in system (rho = 0.8)"),
-        ("mm1k", "M/M/1/5 loss probability (rho = 0.9)"),
-    ):
+    for key in ("mm1", "mm1k", "short"):
         d = cov[key]
         c = float(np.mean(np.abs(d["mean"] - d["true"]) <= d["hw"]))
-        cov_lines.append(f"| {label} | {cov['n']} | {c:.1%} |")
-
+        bias = float(np.mean(d["mean"]) / d["true"] - 1)
+        cov_lines.append(f"| {d['label']} | {cov['n']} | {c:.1%} | {bias:+.1%} |")
+    stoch = [r for r in rows if r.stochastic]
+    inside = sum(r.in_ci for r in stoch)
+    lo, hi = _binom_range(len(stoch), 0.95)
     out = [
         "# Validation report",
         "",
@@ -313,9 +356,17 @@ def render_markdown(rows: list[Check], profile: str, cov: dict, chart_dir: str) 
         "",
         (
             f"**{passed} of {len(rows)} checks pass.** The engine is compared with exact results "
-            "from queueing theory and Factory Physics. A stochastic check passes when the exact "
-            "value lies inside the simulation's 95% confidence interval **and** the mean is within "
-            "2% of it. Deterministic checks must match exactly."
+            "from queueing theory and Factory Physics. Deterministic checks must match exactly. "
+            "A stochastic check passes when the mean is within 2% of the exact value and the exact "
+            "value lies inside the simulation's confidence interval, widened by a Bonferroni "
+            f"correction for {len(stoch)} simultaneous checks (x{stoch[0].widen:.2f} the 95% "
+            "half-width), so that a correct engine fails no check with 95% probability."
+        ),
+        "",
+        (
+            f"As a calibration check, **{inside} of {len(stoch)}** exact values fall inside the "
+            f"plain 95% intervals. For honest intervals that count should be about "
+            f"{0.95 * len(stoch):.0f} (binomial 95% range {lo} to {hi})."
         ),
         "",
         "| Group | Checks | Passed |",
@@ -339,11 +390,19 @@ def render_markdown(rows: list[Check], profile: str, cov: dict, chart_dir: str) 
         "",
         f"![CI coverage](./{chart_dir}/ci_coverage.svg)",
         "",
-        "| Quantity | Experiments | Coverage |",
-        "| -- | --: | --: |",
+        "| Experiment | Runs | Coverage | Bias of the mean |",
+        "| -- | --: | --: | --: |",
         *cov_lines,
         "",
-        "Expected: 95%, give or take about 3 points with 200 experiments.",
+        (
+            "Expected coverage is 95%, give or take about 3 points with 200 runs. The first two "
+            "rows show the intervals are honest when the run is long enough. The third row is "
+            "there on purpose: at 95% utilisation a short run starts from an empty line and "
+            "never reaches steady state, so the mean is biased low and the intervals miss far "
+            "more often than 5%. No amount of replications fixes that; a longer run does. "
+            "OpenLine flags this case: it warns when a run is short compared with the time the "
+            "busiest queue needs to settle (its relaxation time)."
+        ),
         "",
         "## The laws of Factory Physics",
         "",
@@ -358,8 +417,8 @@ def render_markdown(rows: list[Check], profile: str, cov: dict, chart_dir: str) 
         "",
         "## All checks",
         "",
-        "| # | Line | Metric | Exact | Simulated | ±95% CI | Error | Result |",
-        "| -- | -- | -- | --: | --: | --: | --: | :--: |",
+        "| # | Line | Metric | Exact | Simulated | ±95% CI | In 95% CI | Error | Result |",
+        "| -- | -- | -- | --: | --: | --: | :--: | --: | :--: |",
     ]
     for r in rows:
         hw = (
@@ -373,9 +432,10 @@ def render_markdown(rows: list[Check], profile: str, cov: dict, chart_dir: str) 
             if r.tolerance is None or r.rel_error > 1e-6
             else f"{r.rel_error:.0e}"
         )
+        inci = ("yes" if r.in_ci else "no") if r.stochastic else ""
         out.append(
             f"| {r.id} | {r.case} | {r.metric} | {_fmt(r.exact)} | {_fmt(r.mean)} | {hw} | "
-            f"{err} | {res} |"
+            f"{inci} | {err} | {res} |"
         )
     out += [
         "",
@@ -390,9 +450,9 @@ def render_markdown(rows: list[Check], profile: str, cov: dict, chart_dir: str) 
             "independent of the engine."
         ),
         (
-            "- **Little's law** is checked twice: as an exact sample-path identity (the engine's "
-            "time-averaged WIP against its own job log, to floating-point precision) and in the "
-            "long-run form L = TH x W, which only holds up to end effects, so it gets a 1% tolerance."
+            "- **Little's law** is checked for the whole line and for every station. L (a time "
+            "average of the WIP counter), TH (completions) and W (each job's own timestamps) are "
+            "measured independently. The law holds up to end effects, so it gets a 1% tolerance."
         ),
         (
             "- **Run lengths.** Open-queue checks simulate about "

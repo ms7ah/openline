@@ -31,9 +31,13 @@ def render(s: Summary) -> str:
     ]
     if s.loss_probability.mean > 0:
         out.append(f"  Lost         {_fmt(s.loss_probability, 1, True)} of arrivals")
-    out.append(
-        f"  Bottleneck   {s.bottleneck} (main bottleneck in {s.bottleneck_share:.0%} of replications)"
-    )
+    if s.bottleneck is None:
+        out.append("  Bottleneck   none (no job completed)")
+    else:
+        out.append(
+            f"  Bottleneck   {s.bottleneck} "
+            f"(main bottleneck in {s.bottleneck_share:.0%} of replications)"
+        )
     for w in s.warnings:
         out.append(f"  WARNING      {w}")
     out.append("")
@@ -50,7 +54,7 @@ def render(s: Summary) -> str:
             f"{_fmt(st.blocked, 1, True):>15}{_fmt(st.starved, 1, True):>15}"
             f"{_fmt(st.avg_queue):>13}{bn:>24}{mark}"
         )
-    if any(st.predicted_wait is not None for st in s.stations):
+    if s.bottleneck is not None and any(st.predicted_wait is not None for st in s.stations):
         out.append("")
         out.append("  Queue time per station: simulated vs Kingman/VUT prediction (min)")
         for st in s.stations:

@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from .analytic import kingman_line
 from .engine import ReplicationResult, simulate_once
-from .model import Line
+from .model import ArrivalSource, Line
 
 # Two-sided 95% Student-t critical values, t_{0.975, df}. Kept as a table so the
 # engine has no SciPy dependency (smaller serverless bundle, Pyodide-friendly).
@@ -124,7 +124,7 @@ class Summary(BaseModel):
     avg_wip: Estimate
     avg_cycle_time: Estimate
     loss_probability: Estimate
-    bottleneck: str
+    bottleneck: str | None  # None when no job completed
     bottleneck_share: float
     stations: list[StationSummary]
     warnings: list[str] = []
@@ -132,23 +132,90 @@ class Summary(BaseModel):
 
 
 def _empirical_warnings(line: Line, reps: list[ReplicationResult]) -> list[str]:
-    out = []
-    growing = sum(r.wip_growing for r in reps)
-    if growing * 2 >= len(reps):
-        first = float(np.mean([r.wip_first_half for r in reps]))
-        second = float(np.mean([r.wip_second_half for r in reps]))
+    """Warnings that need the simulation output.
+
+    WIP drift: for each replication take (average WIP in the second half of the
+    window) - (first half). If the 95% interval of that difference lies wholly
+    above zero and the rise is large, the line did not reach steady state.
+    A rise of more than the first-half level itself points to an unstable
+    line; a smaller one means the run is too short for this line.
+    """
+    out: list[str] = []
+    if sum(r.departed for r in reps) == 0:
+        out.append(
+            "No job left the line during the run, so throughput, cycle time and the "
+            "bottleneck cannot be measured. Make the run longer."
+        )
+        return out
+    if len(reps) < 3:
+        return out
+    first = np.array([r.wip_first_half for r in reps])
+    second = np.array([r.wip_second_half for r in reps])
+    rise = estimate(second - first)
+    level = float(first.mean())
+    if rise.low > 0 and rise.mean > 0.10 * level + 1:
         worst = max(
             range(len(line.stations)),
             key=lambda i: float(np.mean([r.stations[i].avg_queue for r in reps])),
         )
-        out.append(
-            f"WIP kept growing during the run (average {first:.1f} in the first half, "
-            f"{second:.1f} in the second), so the line never settled and the results depend on "
-            f"run length. The longest queue is in front of '{line.stations[worst].id}'. "
-            "Blocking from small buffers can push a station past its capacity even when the "
-            "nominal rates look fine."
-        )
+        where = f"The longest queue is in front of '{line.stations[worst].id}'."
+        if rise.mean > level:
+            msg = (
+                f"WIP kept growing through the run (average {level:.1f} in the first half, "
+                f"{second.mean():.1f} in the second): the line looks unstable, so results "
+                f"depend on run length. {where}"
+            )
+            if any(s.buffer is not None for s in line.stations):
+                msg += (
+                    " Blocking from small buffers can push a station past its capacity even "
+                    "when the nominal rates look fine."
+                )
+        else:
+            msg = (
+                f"WIP was still rising at the end of the run (average {level:.1f} in the first "
+                f"half, {second.mean():.1f} in the second), so the line had not settled and "
+                f"WIP and cycle time are likely underestimated. Run longer or use a longer "
+                f"warm-up. {where}"
+            )
+        out.append(msg)
+    if not out:
+        out += _relaxation_warnings(line, reps)
     return out
+
+
+def _relaxation_warnings(line: Line, reps: list[ReplicationResult]) -> list[str]:
+    """Warn when the run is short compared with how long a busy queue takes to settle.
+
+    For an M/M/1-like queue the relaxation time is about te / (1 - sqrt(u))^2
+    (Morse, 1955; Whitt). Simulations started empty need a window of many
+    relaxation times, or the queue never fills up and WIP and cycle time come
+    out too low, with confidence intervals that look tight but miss. Applied to
+    stations with an unlimited buffer in front; finite buffers bound the queue.
+    """
+    if not isinstance(line.source, ArrivalSource):
+        return []
+    window = line.run.horizon - line.run.warmup
+    worst = None
+    for i, s in enumerate(line.stations):
+        if s.buffer is not None:
+            continue
+        u = float(np.mean([r.stations[i].utilisation for r in reps]))
+        if u <= 0 or u >= 1:
+            continue
+        relax = (s.process_time.mean / s.machines) / (1 - math.sqrt(u)) ** 2
+        if 10 * relax > window and (worst is None or relax > worst[1]):
+            worst = (s.id, relax, u)
+    if worst is None:
+        return []
+    sid, relax, u = worst
+    return [
+        (
+            f"Station '{sid}' runs at {u:.0%} utilisation. Its queue needs about {relax:,.0f} min "
+            f"to settle, but the run collects statistics for only {window:,.0f} min, so WIP, "
+            "waiting and cycle time are probably underestimated and their confidence intervals "
+            f"too optimistic. Run for at least {10 * relax:,.0f} min after warm-up."
+        )
+    ]
 
 
 def run(line: Line, *, trace_points: int = 0) -> tuple[Summary, list[ReplicationResult]]:
@@ -194,6 +261,7 @@ def summarise(line: Line, reps: list[ReplicationResult], *, trace_points: int = 
             )
         )
     bn_index, bn_n = bn_counts.most_common(1)[0]
+    nothing_done = sum(r.departed for r in reps) == 0
     trace = reps[0].wip_trace
     if trace and trace_points and len(trace) > trace_points:
         step = len(trace) / trace_points
@@ -206,8 +274,8 @@ def summarise(line: Line, reps: list[ReplicationResult], *, trace_points: int = 
         avg_wip=estimate(r.avg_wip for r in reps),
         avg_cycle_time=estimate(r.avg_cycle_time for r in reps),
         loss_probability=estimate(r.loss_probability for r in reps),
-        bottleneck=line.stations[bn_index].id,
-        bottleneck_share=bn_n / n,
+        bottleneck=None if nothing_done else line.stations[bn_index].id,
+        bottleneck_share=0.0 if nothing_done else bn_n / n,
         stations=stations,
         warnings=line.warnings() + _empirical_warnings(line, reps),
         wip_trace=trace if trace_points else None,

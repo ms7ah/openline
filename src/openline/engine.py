@@ -153,6 +153,9 @@ class ReplicationResult:
     departed: int
     wip_at_end: int
     stations: list[StationResult]
+    # Jobs counted where they physically are at the end (buffers + machines),
+    # independently of the release/depart counters behind wip_at_end.
+    jobs_present_at_end: int = 0
     wip_trace: list[tuple[float, int]] | None = None
     # Average WIP in the first and second half of the window. A large rise means
     # the line never reached steady state (unstable, or run far too short).
@@ -202,6 +205,7 @@ class _Sim:
         self.departed = 0
         self.departed_in_window = 0
         self.lost = 0
+        self.on_machines = 0  # jobs physically on a machine (processing or blocked)
         self.admitted_in_window = 0
         self.hook = hook
         self.in_window = self.run.warmup == 0
@@ -274,11 +278,15 @@ class _Sim:
         while True:
             token = self.conwip.request()
             yield token
-            job = self._new_job()
-            job.conwip = token
+            # Release only when the first station has room, so a released job
+            # is always physically at a station.
+            req = None
             if slot0 is not None:
                 req = slot0.request()
                 yield req
+            job = self._new_job()
+            job.conwip = token
+            if req is not None:
                 job.slot = (slot0, req)
             self._enter(0, job)
 
@@ -303,6 +311,7 @@ class _Sim:
             if self.in_window:
                 st.waits.append(env.now - job.arrived_at_station)
 
+            self.on_machines += 1
             m.set(env.now, MachineState.BUSY)
             if hook:
                 hook(env.now, "start", job.id, sid)
@@ -322,6 +331,7 @@ class _Sim:
                 res, held = job.slot
                 res.release(held)
                 job.slot = None
+            self.on_machines -= 1
             st.wip.add(env.now, -1)
             if self.in_window:
                 st.sojourns.append(env.now - job.arrived_at_station)
@@ -409,6 +419,7 @@ class _Sim:
             released=self.released,
             departed=self.departed,
             wip_at_end=int(self.system_wip.value),
+            jobs_present_at_end=sum(len(q.items) for q in self.queues) + self.on_machines,
             stations=stations,
             wip_trace=self.trace,
             wip_first_half=2 * self.system_wip.mean(now) - self.wip_late.mean(now),
