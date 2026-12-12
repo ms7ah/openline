@@ -12,6 +12,7 @@ import {
   nextId,
   parseLine,
   stationIndexOf,
+  validateLine,
 } from "./line";
 import type { DistType } from "./types";
 
@@ -63,5 +64,32 @@ describe("editing", () => {
   it("maps server error fields to stations", () => {
     expect(stationIndexOf("stations.2.process_time.mean")).toBe(2);
     expect(stationIndexOf("run.horizon")).toBeNull();
+  });
+});
+
+describe("validateLine", () => {
+  const base = () => structuredClone(BLANK_LINE);
+  it("accepts the blank line and every example", () => {
+    expect(validateLine(base())).toEqual([]);
+    for (const f of readdirSync(EXAMPLES))
+      expect(validateLine(parseLine(readFileSync(join(EXAMPLES, f), "utf8")).line)).toEqual([]);
+  });
+  it("flags what the server would reject, at the field", () => {
+    const l = base();
+    l.stations[0].process_time = { type: "normal", mean: 1, sd: 1 };
+    l.stations[1].id = "s1";
+    l.run = { ...l.run, horizon: 100, warmup: 480 };
+    const f = validateLine(l).map((e) => e.field);
+    expect(f).toContain("stations.0.process_time.sd");
+    expect(f).toContain("stations.1.id");
+    expect(f).toContain("run.warmup");
+  });
+  it("imports partial files without crashing and drops unknown keys", () => {
+    const { line, dropped } = parseLine(
+      '{"foo":1,"stations":[{"id":"a","colour":"red","process_time":{"type":"exponential"}}]}',
+    );
+    expect(dropped).toEqual(["foo", "stations.0.colour"]);
+    expect(validateLine(line)[0].field).toBe("stations.0.process_time.mean");
+    expect(() => parseLine('{"source":{"type":"arrivals"},"stations":[{"id":"a","process_time":{"type":"exponential","mean":1}}]}')).toThrow(/interarrival/);
   });
 });
