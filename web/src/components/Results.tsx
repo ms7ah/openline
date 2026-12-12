@@ -1,9 +1,17 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { autoDigits, est, num, pct } from "../format";
 import type { Line, SimulateResponse, StationSummary } from "../types";
 import { UtilisationBars, WipChart } from "./charts";
 
-function Tile(p: { label: string; value: string; unit?: string; ci?: string; accent?: boolean; foot?: string }) {
+function Tile(p: {
+  label: string;
+  value: string;
+  unit?: string;
+  ci?: string;
+  accent?: boolean;
+  foot?: string;
+  children?: ReactNode;
+}) {
   return (
     <div className={`tile${p.accent ? " is-accent" : ""}`}>
       <div className="tile-label">{p.label}</div>
@@ -13,6 +21,7 @@ function Tile(p: { label: string; value: string; unit?: string; ci?: string; acc
       </div>
       {p.ci && <div className="tile-ci">{p.ci}</div>}
       {p.foot && <div className="tile-foot">{p.foot}</div>}
+      {p.children}
     </div>
   );
 }
@@ -42,7 +51,25 @@ function ci(e: { half_width: number | null }, digits = 2, asPct = false): string
     : `± ${num(e.half_width, digits)} (95% CI)`;
 }
 
-export function Results({ res, line, stale }: { res: SimulateResponse; line: Line; stale: boolean }) {
+export interface WhatIf {
+  label: string;
+  title: string;
+  run: () => void;
+}
+
+export function Results({
+  res,
+  line,
+  stale,
+  title = "Results",
+  whatIfs = [],
+}: {
+  res: SimulateResponse;
+  line: Line;
+  stale: boolean;
+  title?: string;
+  whatIfs?: WhatIf[];
+}) {
   const s = res.summary;
   const [working, setWorking] = useState(true);
   const byWork = !!line.calendar && working;
@@ -59,7 +86,7 @@ export function Results({ res, line, stale }: { res: SimulateResponse; line: Lin
   return (
     <section className={`results${stale ? " is-stale" : ""}`} aria-label="Results">
       <header className="results-head">
-        <h2>Results</h2>
+        <h2>{title}</h2>
         <span className="meta">
           {s.replications} replication{s.replications === 1 ? "" : "s"} · {num(s.window_minutes / 60, 0)} h each after
           warm-up · {res.elapsed_s.toFixed(1)} s
@@ -103,7 +130,18 @@ export function Results({ res, line, stale }: { res: SimulateResponse; line: Lin
               ? `Limits the line alone ${pct(bn.sole_bottleneck.mean, 0)} of the time, shares it ${pct(bn.shifting_bottleneck.mean, 0)}`
               : "No job finished in the window"
           }
-        />
+        >
+          {bn && !stale && whatIfs.length > 0 && (
+            <div className="whatifs" role="group" aria-label="Try a what-if">
+              <span className="whatifs-label">Try</span>
+              {whatIfs.map((w) => (
+                <button key={w.label} onClick={w.run} title={w.title}>
+                  {w.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </Tile>
         {hasScrap && <Tile label="Scrap" value={pct(s.scrap_rate.mean)} ci={ci(s.scrap_rate, 1, true)} />}
         {hasLoss && (
           <Tile label="Lost arrivals" value={pct(s.loss_probability.mean)} ci={ci(s.loss_probability, 1, true)} />

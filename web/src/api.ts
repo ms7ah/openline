@@ -58,7 +58,7 @@ export function simulate(line: Line, signal?: AbortSignal): Promise<SimulateResp
 }
 
 export function compare(scenarios: Scenario[], signal?: AbortSignal): Promise<CompareResponse> {
-  return call<CompareResponse>("/api/compare", {
+  return call<CompareResponse>("/api/compare?trace_points=400", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ scenarios }),

@@ -1,4 +1,4 @@
-import { exportLine, label } from "./line";
+import { exportLine, label, parseLine } from "./line";
 import type { CompareResponse, Line, Scenario, Station } from "./types";
 
 export const MAX_SCENARIOS = 4;
@@ -107,4 +107,58 @@ export function compareCsv(res: CompareResponse): string {
 
 export function scenariosJson(scenarios: Scenario[]): string {
   return JSON.stringify({ scenarios: scenarios.map((s) => ({ name: s.name, line: JSON.parse(exportLine(s.line)) })) }, null, 2) + "\n";
+}
+
+export const BASELINE = "Baseline";
+
+/** Problem with a scenario name, or null. Names must be unique (the server
+ * pairs results by them) and 1 to 60 characters. */
+export function nameError(name: string, others: string[]): string | null {
+  const n = name.trim();
+  if (!n) return "A scenario needs a name.";
+  if (n.length > 60) return "Keep scenario names to 60 characters.";
+  if (others.includes(n)) return `There is already a scenario called "${n}".`;
+  return null;
+}
+
+/** A unique name based on `want`: "X", then "X (2)", "X (3)"… */
+export function uniqueName(want: string, scenarios: Scenario[]): string {
+  const used = new Set(scenarios.map((s) => s.name));
+  const base = want.trim().slice(0, 54) || "Scenario";
+  if (!used.has(base)) return base;
+  for (let i = 2; ; i++) if (!used.has(`${base} (${i})`)) return `${base} (${i})`;
+}
+
+/** Read a saved or imported file: a scenario set ({"scenarios": [...]}) or a
+ * single line. Throws on structural problems, like parseLine. */
+export function parseScenarios(text: string): { scenarios: Scenario[]; dropped: string[]; cut: number } {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`Not valid JSON: ${(e as Error).message}`);
+  }
+  const list = (data as { scenarios?: unknown } | null)?.scenarios;
+  if (!Array.isArray(list)) {
+    const { line, dropped } = parseLine(text);
+    return { scenarios: [{ name: BASELINE, line }], dropped, cut: 0 };
+  }
+  if (!list.length) throw new Error('"scenarios" is empty.');
+  const out: Scenario[] = [];
+  const dropped: string[] = [];
+  list.slice(0, MAX_SCENARIOS).forEach((item, i) => {
+    const it = item as { name?: unknown; line?: unknown } | null;
+    if (!it || typeof it !== "object" || !it.line) throw new Error(`Scenario ${i + 1} has no line.`);
+    let parsed;
+    try {
+      parsed = parseLine(JSON.stringify(it.line));
+    } catch (e) {
+      throw new Error(`Scenario ${i + 1}: ${(e as Error).message}`);
+    }
+    dropped.push(...parsed.dropped.map((d) => `scenarios[${i}].${d}`));
+    const fallback = i === 0 ? BASELINE : `Scenario ${i + 1}`;
+    const want = typeof it.name === "string" && it.name.trim() ? it.name : fallback;
+    out.push({ name: uniqueName(want, out), line: parsed.line });
+  });
+  return { scenarios: syncRun(out, out[0].line.run), dropped, cut: Math.max(0, list.length - MAX_SCENARIOS) };
 }

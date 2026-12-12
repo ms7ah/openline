@@ -13,6 +13,8 @@ export interface InspectorProps {
   onRemove: (index: number) => void;
   onDuplicate: (index: number) => void;
   onMove: (from: number, to: number) => void;
+  /** Number of scenarios sharing the run settings. */
+  scenarios?: number;
 }
 
 function Errors({ errors, prefix, line }: { errors: FieldError[]; prefix: string; line: Line }) {
@@ -249,6 +251,12 @@ function RunPanel(p: InspectorProps) {
         <span className="kicker">Run</span>
         <h2>Settings</h2>
       </div>
+      {(p.scenarios ?? 1) > 1 && (
+        <p className="note shared-note">
+          Horizon, warm-up, replications and seed apply to all {p.scenarios} scenarios, so they are compared on the
+          same random numbers.
+        </p>
+      )}
       <Errors errors={p.errors} prefix="run" line={p.line} />
       <Errors errors={p.errors} prefix="calendar" line={p.line} />
       <TextField label="Line name" value={p.line.name ?? ""} maxLength={80} onChange={(v) => p.onChange({ ...p.line, name: v }, "name")} />

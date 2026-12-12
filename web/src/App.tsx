@@ -1,35 +1,64 @@
 import { ReactFlowProvider } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchExamples, RequestFailed, simulate } from "./api";
+import { compare, fetchExamples, RequestFailed, simulate } from "./api";
 import { Canvas } from "./components/Canvas";
+import { Comparison } from "./components/Comparison";
 import { Inspector } from "./components/Inspector";
-import { Results } from "./components/Results";
+import { Results, type WhatIf } from "./components/Results";
+import { Scenarios } from "./components/Scenarios";
 import {
   BLANK_LINE,
   exportLine,
   fieldLabel,
+  label,
   moveStation,
   newStation,
-  parseLine,
   stationIndexOf,
   validateLine,
   type FieldError,
 } from "./line";
+import {
+  BASELINE,
+  compareCsv,
+  compareKey,
+  MAX_SCENARIOS,
+  nextName,
+  parseScenarios,
+  quickChange,
+  scenariosJson,
+  syncRun,
+  uniqueName,
+  type QuickChange,
+} from "./scenarios";
 import type { Selection } from "./selection";
-import type { ApiError, Example, Line, SimulateResponse } from "./types";
+import type { ApiError, CompareResponse, Example, Line, Scenario, SimulateResponse } from "./types";
 import { ValidityProvider } from "./validity";
 
-const STORE = "openline:line";
+const STORE = "openline:scenarios";
+const OLD_STORE = "openline:line"; // M5 kept a single line
 
-function loadSaved(): Line | null {
-  try {
-    const t = localStorage.getItem(STORE);
-    return t ? parseLine(t).line : null;
-  } catch {
-    localStorage.removeItem(STORE);
-    return null;
-  }
+interface Saved {
+  scenarios: Scenario[];
+  active: number;
 }
+
+function loadSaved(): Saved | null {
+  for (const key of [STORE, OLD_STORE]) {
+    try {
+      const t = localStorage.getItem(key);
+      if (!t) continue;
+      const { scenarios } = parseScenarios(t);
+      const active = Number((JSON.parse(t) as { active?: unknown }).active) || 0;
+      if (key === OLD_STORE) localStorage.removeItem(OLD_STORE);
+      return { scenarios, active: Math.min(Math.max(0, active), scenarios.length - 1) };
+    } catch {
+      localStorage.removeItem(key);
+    }
+  }
+  return null;
+}
+
+const single = (line: Line): Scenario[] => [{ name: BASELINE, line }];
 
 /** What the simulation depends on: everything except names. */
 function modelKey(line: Line): string {
@@ -38,10 +67,10 @@ function modelKey(line: Line): string {
 
 /** Undo history. Edits that share a merge key within a second (typing in one
  * field) collapse into one undo step. */
-function useHistory(initial: Line) {
-  const [state, setState] = useState({ past: [] as Line[], now: initial, future: [] as Line[] });
+function useHistory<T>(initial: T) {
+  const [state, setState] = useState({ past: [] as T[], now: initial, future: [] as T[] });
   const last = useRef<{ key?: string; t: number }>({ t: 0 });
-  const set = useCallback((next: Line, key?: string) => {
+  const set = useCallback((next: T, key?: string) => {
     const t = Date.now();
     const merge = !!key && last.current.key === key && t - last.current.t < 1000;
     last.current = { key, t };
@@ -61,71 +90,124 @@ function useHistory(initial: Line) {
     last.current = { t: 0 };
     setState((s) => (s.future.length ? { past: [...s.past, s.now], now: s.future[0], future: s.future.slice(1) } : s));
   }, []);
-  return { line: state.now, set, undo, redo, canUndo: state.past.length > 0, canRedo: state.future.length > 0 };
+  return { now: state.now, set, undo, redo, canUndo: state.past.length > 0, canRedo: state.future.length > 0 };
 }
+
+/** Where a server error field points: which scenario, and the field in its line. */
+function locate(field: string, comparing: boolean): { scenario: number | null; field: string } {
+  if (!comparing) return { scenario: null, field };
+  const m = /^scenarios\.(\d+)\.line\.?(.*)$/.exec(field);
+  return m ? { scenario: Number(m[1]), field: m[2] } : { scenario: null, field };
+}
+
+function download(name: string, text: string, type: string) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 0);
+}
+
+const slug = (t: string | null | undefined, fallback: string) =>
+  (t || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || fallback;
+
+type Result =
+  | { kind: "single"; res: SimulateResponse; key: string; line: Line }
+  | { kind: "compare"; res: CompareResponse; key: string; scenarios: Scenario[] };
 
 const saved = loadSaved();
 
 export function App() {
-  const h = useHistory(saved ?? BLANK_LINE);
-  const line = h.line;
+  const h = useHistory<Scenario[]>(saved?.scenarios ?? single(BLANK_LINE));
+  const scenarios = h.now;
+  const [activeRaw, setActive] = useState(saved?.active ?? 0);
+  const active = Math.min(activeRaw, scenarios.length - 1); // undo can remove the active scenario
+  const line = scenarios[active].line;
   const [selection, setSelection] = useState<Selection>({ kind: "run" });
   const [examples, setExamples] = useState<Example[]>([]);
-  const [result, setResult] = useState<{ res: SimulateResponse; key: string; line: Line } | null>(null);
-  // a server error belongs to the exact line that was sent
-  const [failure, setFailure] = useState<{ err: ApiError; json: string } | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
+  // a server error belongs to the exact request that was sent
+  const [failure, setFailure] = useState<{ err: ApiError; json: string; comparing: boolean } | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
-  const [running, setRunning] = useState(false);
+  const [running, setRunning] = useState<null | "single" | "compare">(null);
   const [badFields, setBadFields] = useState(0);
   const abort = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
-  const json = useMemo(() => JSON.stringify(line), [line]);
+  const comparing = scenarios.length > 1;
+  const json = useMemo(() => JSON.stringify(scenarios), [scenarios]);
   useEffect(() => {
-    localStorage.setItem(STORE, json);
-  }, [json]);
+    localStorage.setItem(STORE, JSON.stringify({ scenarios, active }));
+  }, [json, active]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const clientErrors = useMemo(() => validateLine(line), [line]);
-  const serverErrors: FieldError[] =
-    failure && failure.json === json ? (failure.err.errors ?? []) : [];
+  /** Edit the active scenario's line. Run settings are shared by all scenarios. */
+  const setLine = useCallback(
+    (next: Line, key?: string) => {
+      let doc = scenarios.map((s, i) => (i === active ? { ...s, line: next } : s));
+      if (next.run !== line.run) doc = syncRun(doc, next.run);
+      h.set(doc, key && `${active}:${key}`);
+    },
+    [scenarios, active, line, h],
+  );
+
+  const allErrors = useMemo(() => scenarios.map((s) => validateLine(s.line)), [scenarios]);
+  const sent = failure && failure.json === json ? failure : null;
+  const serverErrors: FieldError[] = (sent?.err.errors ?? []).flatMap((e) => {
+    const at = locate(e.field, sent!.comparing);
+    if (at.scenario === null ? sent!.comparing : at.scenario !== active) return [];
+    return [{ field: at.field, message: e.message }];
+  });
+  const clientErrors = allErrors[active];
   const errors = clientErrors.length ? clientErrors : serverErrors;
-  const blocked = clientErrors.length + badFields;
+  const otherErrors = allErrors.reduce((n, e, i) => (i === active ? n : n + e.length), 0);
+  const blocked = clientErrors.length + otherErrors + badFields;
 
-  const run = useCallback(
-    async (l: Line = line) => {
-      if (validateLine(l).length || badFields) return;
+  const runWith = useCallback(
+    async (doc: Scenario[], at: number) => {
+      if (doc.some((s) => validateLine(s.line).length) || badFields) return;
       abort.current?.abort();
       const ctl = new AbortController();
       abort.current = ctl;
-      setRunning(true);
+      const many = doc.length > 1;
+      setRunning(many ? "compare" : "single");
       setFailure(null);
       setNotice(null);
       try {
-        const res = await simulate(l, ctl.signal);
-        setResult({ res, key: modelKey(l), line: l });
+        if (many) {
+          const res = await compare(doc, ctl.signal);
+          setResult({ kind: "compare", res, key: compareKey(doc), scenarios: doc });
+        } else {
+          const l = doc[at].line;
+          const res = await simulate(l, ctl.signal);
+          setResult({ kind: "single", res, key: modelKey(l), line: l });
+        }
       } catch (e) {
         if ((e as Error).name === "AbortError") return;
         setFailure({
           err: e instanceof RequestFailed ? e.body : { error: "client", message: String(e) },
-          json: JSON.stringify(l),
+          json: JSON.stringify(doc),
+          comparing: many,
         });
       } finally {
-        if (abort.current === ctl) setRunning(false);
+        if (abort.current === ctl) setRunning(null);
       }
     },
-    [line, badFields],
+    [badFields],
   );
+  const run = useCallback(() => runWith(scenarios, active), [runWith, scenarios, active]);
 
+  /** Start over from one line (New, an example, an import). */
   const replace = useCallback(
-    (next: Line, text?: string, autorun = false) => {
-      h.set(next);
+    (doc: Scenario[], text?: string, autorun = false) => {
+      h.set(doc);
+      setActive(0);
       setResult(null);
       setFailure(null);
       setSelection({ kind: "run" });
       setNotice(text ? { text } : null);
-      if (autorun) run(next);
+      if (autorun) runWith(doc, 0);
     },
-    [h, run],
+    [h, runWith],
   );
 
   // examples; on a first visit, open the four-station example already run
@@ -134,7 +216,7 @@ export function App() {
       .then((ex) => {
         setExamples(ex);
         const first = ex.find((x) => x.id === "four_station");
-        if (!saved && first) replace(structuredClone(first.line), undefined, true);
+        if (!saved && first) replace(single(structuredClone(first.line)), undefined, true);
       })
       .catch(() => setExamples([]));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -166,42 +248,94 @@ export function App() {
 
   const onImport = async (file: File) => {
     try {
-      const { line: l, dropped } = parseLine(await file.text());
-      replace(
-        l,
-        `Imported ${file.name}.` +
-          (dropped.length ? ` Ignored ${dropped.length} unknown field${dropped.length > 1 ? "s" : ""}: ${dropped.slice(0, 4).join(", ")}${dropped.length > 4 ? ", …" : ""}.` : ""),
-      );
+      const { scenarios: doc, dropped, cut } = parseScenarios(await file.text());
+      const parts = [`Imported ${file.name}${doc.length > 1 ? ` with ${doc.length} scenarios` : ""}.`];
+      if (cut) parts.push(`Kept the first ${MAX_SCENARIOS} scenarios and left out ${cut}.`);
+      if (dropped.length)
+        parts.push(
+          `Ignored ${dropped.length} unknown field${dropped.length > 1 ? "s" : ""}: ${dropped.slice(0, 4).join(", ")}${dropped.length > 4 ? ", …" : ""}.`,
+        );
+      replace(doc, parts.join(" "));
     } catch (e) {
       setNotice({ text: `Can't import ${file.name}. ${(e as Error).message}`, error: true });
     }
   };
 
-  const onExport = () => {
-    const blob = new Blob([exportLine(line)], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `${(line.name || "line").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "line"}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  };
-
   const add = () => {
     const s = newStation(line);
-    h.set({ ...line, stations: [...line.stations, s] });
+    setLine({ ...line, stations: [...line.stations, s] });
     setSelection({ kind: "station", index: line.stations.length });
   };
 
-  const stale = !!result && result.key !== modelKey(line);
-  const shownSummary = result && !stale ? result.res.summary : undefined;
-  const firstError = errors[0];
-  const err = failure && failure.json === json ? failure.err : null;
-  const showProblem = (e: FieldError) => {
+  // ---------------------------------------------------------------- scenarios
+
+  const addScenario = (l: Line, name: string, autorun = false) => {
+    if (scenarios.length >= MAX_SCENARIOS) return;
+    const doc = [...scenarios, { name: uniqueName(name, scenarios), line: l }];
+    h.set(doc);
+    setActive(doc.length - 1);
+    setNotice(null);
+    if (autorun) runWith(doc, doc.length - 1);
+  };
+
+  const whatIfs = (l: Line, bottleneck: string | null): WhatIf[] => {
+    if (!bottleneck || scenarios.length >= MAX_SCENARIOS) return [];
+    const st = l.stations.find((s) => s.id === bottleneck);
+    if (!st) return [];
+    const opts: [QuickChange, string, string][] = [
+      ["machine", "+1 machine", `Add a parallel machine at ${label(st)}`],
+      ["buffer", "Buffer ×2", `Double the buffer in front of ${label(st)}`],
+      ["faster", "10% faster", `Cut ${label(st)}'s process time by 10%`],
+    ];
+    return opts.flatMap(([kind, text, title]) => {
+      const q = quickChange(l, bottleneck, kind);
+      return q ? [{ label: text, title: `${title}, then compare with the baseline`, run: () => addScenario(q.line, q.name, true) }] : [];
+    });
+  };
+
+  // ---------------------------------------------------------------- results
+
+  const compareRes = result?.kind === "compare" ? result : null;
+  const compareStale = !!compareRes && compareRes.key !== compareKey(scenarios);
+  // the detail panel shows the active scenario: from the comparison if it has
+  // one by that name, else from a single run of an identical line
+  const detail = (() => {
+    if (compareRes) {
+      const i = compareRes.scenarios.findIndex((s) => s.name === scenarios[active].name);
+      if (i >= 0) {
+        const r = compareRes.res.scenarios[i];
+        return {
+          res: { summary: r.summary, elapsed_s: compareRes.res.elapsed_s, estimated_visits: 0, version: compareRes.res.version },
+          line: compareRes.scenarios[i].line,
+          stale: modelKey(compareRes.scenarios[i].line) !== modelKey(line),
+        };
+      }
+      return null;
+    }
+    if (result?.kind === "single") return { res: result.res, line: result.line, stale: result.key !== modelKey(line) };
+    return null;
+  })();
+  const shownSummary = detail && !detail.stale ? detail.res.summary : undefined;
+
+  const firstProblem = (): { scenario: number; e: FieldError } | null => {
+    if (clientErrors.length) return { scenario: active, e: clientErrors[0] };
+    const i = allErrors.findIndex((e) => e.length);
+    return i >= 0 ? { scenario: i, e: allErrors[i][0] } : null;
+  };
+  const showProblem = (e: FieldError, scenario = active) => {
+    setActive(scenario);
+    const l = scenarios[scenario].line;
     const i = stationIndexOf(e.field);
-    if (i !== null && line.stations[i]) setSelection({ kind: "station", index: i });
+    if (i !== null && l.stations[i]) setSelection({ kind: "station", index: i });
     else if (e.field.startsWith("source")) setSelection({ kind: "source" });
     else setSelection({ kind: "run" });
   };
+  const problem = firstProblem();
+  const err = sent?.err ?? null;
+  const errAt = err?.errors?.[0] ? locate(err.errors[0].field, sent!.comparing) : null;
+  const errLine = errAt?.scenario != null && scenarios[errAt.scenario] ? scenarios[errAt.scenario].line : line;
+
+  const reps = line.run?.replications ?? 30;
 
   return (
     <ValidityProvider onChange={setBadFields}>
@@ -225,7 +359,7 @@ export function App() {
               value=""
               onChange={(e) => {
                 const ex = examples.find((x) => x.id === e.target.value);
-                if (ex) replace(structuredClone(ex.line), `Loaded "${ex.name}".`);
+                if (ex) replace(single(structuredClone(ex.line)), `Loaded "${ex.name}".`);
               }}
             >
               <option value="">Examples…</option>
@@ -235,9 +369,11 @@ export function App() {
                 </option>
               ))}
             </select>
-            <button onClick={() => replace(structuredClone(BLANK_LINE), "Started a new line.")}>New</button>
+            <button onClick={() => replace(single(structuredClone(BLANK_LINE)), "Started a new line.")}>New</button>
             <button onClick={add}>+ Station</button>
-            <button onClick={() => fileInput.current?.click()}>Import</button>
+            <button onClick={() => fileInput.current?.click()} title="A line or a set of scenarios (.json)">
+              Import
+            </button>
             <input
               ref={fileInput}
               type="file"
@@ -249,7 +385,16 @@ export function App() {
                 e.target.value = "";
               }}
             />
-            <button onClick={onExport}>Export</button>
+            <button
+              onClick={() =>
+                comparing
+                  ? download(`${slug(scenarios[0].line.name, "line")}-scenarios.json`, scenariosJson(scenarios), "application/json")
+                  : download(`${slug(line.name, "line")}.json`, exportLine(line), "application/json")
+              }
+              title={comparing ? "All scenarios, as one file" : "This line as JSON"}
+            >
+              Export
+            </button>
             <button onClick={h.undo} disabled={!h.canUndo} aria-label="Undo" title="Undo (Ctrl+Z)">
               ↶
             </button>
@@ -259,17 +404,26 @@ export function App() {
             {blocked && !running ? (
               <button
                 className="run is-blocked"
-                onClick={() => firstError && showProblem(firstError)}
-                title={firstError ? `${fieldLabel(firstError.field, line)}: ${firstError.message}` : "A field holds an invalid value"}
+                onClick={() => problem && showProblem(problem.e, problem.scenario)}
+                title={
+                  problem
+                    ? `${comparing ? `${scenarios[problem.scenario].name} › ` : ""}${fieldLabel(problem.e.field, scenarios[problem.scenario].line)}: ${problem.e.message}`
+                    : "A field holds an invalid value"
+                }
               >
                 Fix {blocked} problem{blocked > 1 ? "s" : ""}
               </button>
             ) : (
-              <button className="run" onClick={() => run()} disabled={running} title="Run (Ctrl+Enter)">
+              <button className="run" onClick={() => run()} disabled={!!running} title="Run (Ctrl+Enter)">
                 {running ? (
                   <>
-                    <span className="spinner" aria-hidden /> Running {line.run?.replications ?? 30} replications
+                    <span className="spinner" aria-hidden />{" "}
+                    {running === "compare"
+                      ? `Comparing ${scenarios.length} × ${reps} replications`
+                      : `Running ${reps} replications`}
                   </>
+                ) : comparing ? (
+                  <>▶ Compare {scenarios.length}</>
                 ) : (
                   <>▶ Run</>
                 )}
@@ -282,14 +436,21 @@ export function App() {
           <div className={`banner${err || notice?.error ? " is-error" : ""}`} role={err ? "alert" : "status"}>
             {err ? (
               <>
-                <strong>{err.error === "run_too_large" ? "Run too large." : "Can't run this line."}</strong>{" "}
-                {err.errors?.length ? (
+                <strong>{err.error === "run_too_large" ? "Run too large." : comparing ? "Can't compare these scenarios." : "Can't run this line."}</strong>{" "}
+                {err.errors?.length && errAt ? (
                   <>
-                    {fieldLabel(err.errors[0].field, line)}: {err.errors[0].message}
+                    {errAt.scenario !== null && scenarios[errAt.scenario] ? `${scenarios[errAt.scenario].name} › ` : ""}
+                    {errAt.field === "body" ? "" : `${fieldLabel(errAt.field, errLine)}: `}
+                    {err.errors[0].message}
                     {err.errors.length > 1 && <span className="more"> (+{err.errors.length - 1} more)</span>}
-                    <button className="link" onClick={() => showProblem(err.errors![0])}>
-                      Show
-                    </button>
+                    {errAt.field !== "body" && (
+                      <button
+                        className="link"
+                        onClick={() => showProblem({ field: errAt.field, message: "" }, errAt.scenario ?? active)}
+                      >
+                        Show
+                      </button>
+                    )}
                   </>
                 ) : (
                   err.message
@@ -304,6 +465,23 @@ export function App() {
           </div>
         )}
 
+        <Scenarios
+          scenarios={scenarios}
+          active={active}
+          errors={allErrors.map((e) => e.length)}
+          onPick={(i) => {
+            setActive(i);
+            setSelection((s) => (s?.kind === "station" && !scenarios[i].line.stations[s.index] ? { kind: "run" } : s));
+          }}
+          onAdd={() => addScenario(structuredClone(line), nextName(scenarios))}
+          onRename={(i, name) => h.set(scenarios.map((s, j) => (j === i ? { ...s, name } : s)))}
+          onRemove={(i) => {
+            const doc = scenarios.filter((_, j) => j !== i);
+            h.set(doc);
+            setActive(Math.max(0, active > i ? active - 1 : Math.min(active, doc.length - 1)));
+          }}
+        />
+
         <main className="workspace">
           <div className="canvas">
             <ReactFlowProvider>
@@ -316,7 +494,7 @@ export function App() {
                 onSelect={setSelection}
                 onAdd={add}
                 onReorder={(a, b) => {
-                  h.set(moveStation(line, a, b));
+                  setLine(moveStation(line, a, b));
                   setSelection({ kind: "station", index: b });
                 }}
               />
@@ -327,10 +505,11 @@ export function App() {
             line={line}
             selection={selection}
             errors={errors}
-            onChange={h.set}
+            scenarios={scenarios.length}
+            onChange={setLine}
             onSelect={setSelection}
             onRemove={(i) => {
-              h.set({ ...line, stations: line.stations.filter((_, j) => j !== i) });
+              setLine({ ...line, stations: line.stations.filter((_, j) => j !== i) });
               setSelection(line.stations.length > 1 ? { kind: "station", index: Math.max(0, i - 1) } : { kind: "run" });
             }}
             onDuplicate={(i) => {
@@ -338,23 +517,60 @@ export function App() {
               s.name = `${line.stations[i].name || line.stations[i].id} copy`;
               const stations = [...line.stations];
               stations.splice(i + 1, 0, s);
-              h.set({ ...line, stations });
+              setLine({ ...line, stations });
               setSelection({ kind: "station", index: i + 1 });
             }}
             onMove={(a, b) => {
-              h.set(moveStation(line, a, b));
+              setLine(moveStation(line, a, b));
               setSelection({ kind: "station", index: b });
             }}
           />
         </main>
 
-        {result ? (
-          <Results res={result.res} line={result.line} stale={stale} />
+        {compareRes && (
+          <Comparison
+            res={compareRes.res}
+            lines={compareRes.scenarios.map((s) => s.line)}
+            active={compareRes.scenarios.findIndex((s) => s.name === scenarios[active].name)}
+            stale={compareStale}
+            onPick={(i) => {
+              const j = scenarios.findIndex((s) => s.name === compareRes.scenarios[i].name);
+              if (j >= 0) setActive(j);
+            }}
+            onCsv={() =>
+              download(`${slug(compareRes.scenarios[0].line.name, "line")}-comparison.csv`, compareCsv(compareRes.res), "text/csv")
+            }
+            onJson={() =>
+              download(
+                `${slug(compareRes.scenarios[0].line.name, "line")}-scenarios.json`,
+                scenariosJson(compareRes.scenarios),
+                "application/json",
+              )
+            }
+          />
+        )}
+        {detail ? (
+          <Results
+            res={detail.res}
+            line={detail.line}
+            stale={detail.stale}
+            title={comparing || compareRes ? `Results · ${scenarios[active].name}` : "Results"}
+            whatIfs={detail.stale ? [] : whatIfs(detail.line, detail.res.summary.bottleneck)}
+          />
         ) : (
           <section className="results empty">
             <p>
-              Build the line above, then press <kbd>▶ Run</kbd>. OpenLine simulates it many times and reports
-              throughput, cycle time, WIP, OEE and the bottleneck, each with a 95% confidence interval.
+              {comparing ? (
+                <>
+                  Press <kbd>▶ Compare {scenarios.length}</kbd> to run every scenario on the same random numbers and see
+                  what each change does to throughput, cycle time, WIP and the bottleneck.
+                </>
+              ) : (
+                <>
+                  Build the line above, then press <kbd>▶ Run</kbd>. OpenLine simulates it many times and reports
+                  throughput, cycle time, WIP, OEE and the bottleneck, each with a 95% confidence interval.
+                </>
+              )}
             </p>
           </section>
         )}
