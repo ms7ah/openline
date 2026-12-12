@@ -6,9 +6,17 @@ bottleneck, WIP, cycle time, OEE and a busy / blocked / starved / down / off-shi
 every station, with 95% confidence intervals across replications. Stations can break down, the
 line can follow a shift calendar, and stations can scrap a share of their jobs.
 
-Status: **M6, what-if scenarios.** The engine is validated: See **[VALIDATION.md](VALIDATION.md)**: the engine is checked against exact results from queueing theory (M/M/1, M/M/c, M/M/1/K, Jackson networks, an exact Markov-chain solution for finite buffers) and Factory Physics (Penny Fab under CONWIP, solved exactly by mean-value analysis), and its 95% confidence intervals are shown to cover the true value about 95% of the time.
+**Live demo:** [openline-six.vercel.app](https://openline-six.vercel.app). It opens on a
+four-station line that has already run; press **+1 machine** on the bottleneck tile to see what
+a second welder buys.
+
+Why trust the numbers: the engine is checked against exact results from queueing theory and
+Factory Physics in **[VALIDATION.md](VALIDATION.md)** (66 of 66 checks pass), and its 95%
+confidence intervals are shown to contain the true value about 95% of the time.
 
 ![OpenLine in the browser: a four-station line with the weld station highlighted as the bottleneck](docs/screenshot.png)
+
+![Comparing the line with a second welder: throughput rises from 11.85 to 13.30 jobs per hour and the bottleneck moves to assembly](docs/compare.png)
 
 ## Web app
 
@@ -23,7 +31,8 @@ comparison shows each KPI with its 95% interval, the paired difference from the 
 whether that difference is clear or could be noise. The bottleneck tile offers one-click
 what-ifs (+1 machine, buffer ×2, 10% faster) that add a scenario and compare it straight away.
 Results download as CSV (one row per scenario, station and measure) and the scenarios as JSON
-that imports back.
+that imports back. **Share** copies a link that opens the line and its scenarios; the line
+travels in the link itself (after the #), so nothing is stored on a server.
 
 ```bash
 cd web && npm ci && npm run build && cd ..   # builds web/dist
@@ -98,6 +107,22 @@ product. Try `openline run src/openline/examples/shifts_breakdowns_scrap.json`: 
 at 89%, matching MTBF / (MTBF + MTTR) = 120 / 135.
 
 ## Validation
+
+| Group | What it is checked against | Checks |
+| -- | -- | --: |
+| V1 Deterministic line | Hand calculation: the slowest station sets the rate | 3 / 3 |
+| V2 M/M/1 | Exact queue length, time in system, utilisation | 12 / 12 |
+| V3 M/M/c and M/M/1/K | Erlang C; loss probability of a finite queue | 8 / 8 |
+| V4 Jackson tandem network | Product-form solution | 4 / 4 |
+| V5 Little's law | WIP = throughput × cycle time, in every run | 4 / 4 |
+| V6 Factory Physics | Penny Fab under CONWIP: best case, practical worst case, exact mean-value analysis | 14 / 14 |
+| V7 Breakdowns, shifts, scrap, OEE | Availability = MTBF / (MTBF + MTTR), calendar share, yield | 9 / 9 |
+| V8 Finite buffer, blocking | Exact Markov-chain solution of a two-station line | 4 / 4 |
+| V9 Reproducibility | Same seed gives the same result | 2 / 2 |
+| V10 Conservation of jobs | Released = finished + scrapped + in the line | 6 / 6 |
+
+The full report, with formulas, simulated means and intervals per check, is
+[VALIDATION.md](VALIDATION.md). Regenerate it with:
 
 ```bash
 pip install -e ".[report]"

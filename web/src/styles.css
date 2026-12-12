@@ -302,3 +302,12 @@ tbody th, thead th:first-child { position: sticky; left: 0; background: var(--su
 .whatifs-label { color: var(--text-3); font-size: 10px; text-transform: uppercase; letter-spacing: 0.14em; }
 .whatifs button { padding: 3px 10px; font-size: 11px; }
 .shared-note { border-left: 2px solid var(--line-2); padding-left: 8px; }
+
+/* intro (M7) */
+.intro { position: relative; display: flex; padding: 10px 48px 10px 20px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.intro ol { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; counter-reset: step; }
+.intro li { counter-increment: step; color: var(--text-2); font-size: 12px; line-height: 1.5; padding-left: 26px; position: relative; }
+.intro li::before { content: counter(step, decimal-leading-zero); position: absolute; left: 0; top: 0; font-family: var(--dot); font-weight: 700; color: var(--accent); }
+.intro b { color: var(--text); font-weight: 700; }
+.intro .close { position: absolute; right: 10px; top: 8px; border: none; background: none; font-size: 16px; padding: 2px 8px; color: var(--text-2); }
+@media (max-width: 900px) { .intro ol { grid-template-columns: 1fr; gap: 8px; } }

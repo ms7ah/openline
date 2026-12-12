@@ -33,6 +33,8 @@ import {
 } from "./scenarios";
 import type { Selection } from "./selection";
 import type { ApiError, CompareResponse, Example, Line, Scenario, SimulateResponse } from "./types";
+import { readShareHash, shareHash } from "./share";
+import { Intro } from "./components/Intro";
 import { ValidityProvider } from "./validity";
 
 const STORE = "openline:scenarios";
@@ -170,7 +172,7 @@ export function App() {
   const blocked = clientErrors.length + otherErrors + badFields;
 
   const runWith = useCallback(
-    async (doc: Scenario[], at: number) => {
+    async (doc: Scenario[], at: number, keepNotice = false) => {
       if (doc.some((s) => validateLine(s.line).length) || badFields) return;
       abort.current?.abort();
       const ctl = new AbortController();
@@ -178,7 +180,7 @@ export function App() {
       const many = doc.length > 1;
       setRunning(many ? "compare" : "single");
       setFailure(null);
-      setNotice(null);
+      if (!keepNotice) setNotice(null);
       try {
         if (many) {
           const res = await compare(doc, ctl.signal);
@@ -215,21 +217,46 @@ export function App() {
       setFailure(null);
       setSelection({ kind: "run" });
       setNotice(text ? { text } : null);
-      if (autorun) runWith(doc, 0);
+      if (autorun) runWith(doc, 0, true);
     },
     [h, runWith, setActive],
   );
 
-  // examples; on a first visit, open the four-station example already run
+  // a share link wins; else, on a first visit, open the four-station example already run
   useEffect(() => {
+    const hash = window.location.hash;
+    const fromLink = hash.startsWith("#s=");
+    if (fromLink) {
+      // drop the fragment so a reload keeps later edits instead of reopening the link
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+      readShareHash(hash)
+        .then((r) => {
+          if (!r) return;
+          const n = r.scenarios.length;
+          replace(r.scenarios, `Opened a shared ${n > 1 ? `set of ${n} scenarios` : "line"}. Your own line is one undo away.`, true);
+        })
+        .catch((e) => setNotice({ text: `Can't open this link. ${(e as Error).message}`, error: true }));
+    }
     fetchExamples()
       .then((ex) => {
         setExamples(ex);
         const first = ex.find((x) => x.id === "four_station");
-        if (!saved && first) replace(single(structuredClone(first.line)), undefined, true);
+        if (!saved && !fromLink && first) replace(single(structuredClone(first.line)), undefined, true);
       })
       .catch(() => setExamples([]));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onShare = async () => {
+    const url = window.location.origin + window.location.pathname + (await shareHash(scenarios));
+    try {
+      await navigator.clipboard.writeText(url);
+      setNotice({
+        text: `Link copied. It opens ${comparing ? `these ${scenarios.length} scenarios` : "this line"} for anyone with the link; nothing is stored on a server.`,
+      });
+    } catch {
+      setNotice({ text: `Copy this link: ${url}` });
+    }
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -360,6 +387,20 @@ export function App() {
   const errLine = errAt?.scenario != null && scenarios[errAt.scenario] ? scenarios[errAt.scenario].line : line;
 
   const reps = line.run?.replications ?? 30;
+  // a "too large" answer suggests a replication count that fits: offer it as one click
+  const fitReps = (() => {
+    if (err?.error !== "run_too_large") return null;
+    const m = /use at most ([\d,]+) replications/.exec(err.message);
+    const n = m ? Number(m[1].replace(/,/g, "")) : NaN;
+    return Number.isFinite(n) && n >= 2 && n < reps ? n : null;
+  })();
+  const applyReps = (n: number) => {
+    const next = { ...line, run: { ...(line.run ?? {}), replications: n } };
+    let doc = scenarios.map((s, i) => (i === active ? { ...s, line: next } : s));
+    doc = syncRun(doc, next.run);
+    h.set(doc);
+    runWith(doc, active);
+  };
 
   return (
     <ValidityProvider onChange={setBadFields}>
@@ -419,6 +460,9 @@ export function App() {
             >
               Export
             </button>
+            <button onClick={onShare} title="Copy a link that opens this line (and its scenarios)">
+              Share
+            </button>
             <button onClick={h.undo} disabled={!h.canUndo} aria-label="Undo" title="Undo (Ctrl+Z)">
               ↶
             </button>
@@ -460,7 +504,7 @@ export function App() {
           <div className={`banner${err || notice?.error ? " is-error" : ""}`} role={err ? "alert" : "status"}>
             {err ? (
               <>
-                <strong>{err.error === "run_too_large" ? "Run too large." : comparing ? "Can't compare these scenarios." : "Can't run this line."}</strong>{" "}
+                <strong>{err.error === "run_too_large" ? (comparing ? "Comparison too large." : "Run too large.") : comparing ? "Can't compare these scenarios." : "Can't run this line."}</strong>{" "}
                 {err.errors?.length && errAt ? (
                   <>
                     {errAt.scenario !== null && scenarios[errAt.scenario] ? `${scenarios[errAt.scenario].name} › ` : ""}
@@ -479,7 +523,14 @@ export function App() {
                     )}
                   </>
                 ) : (
-                  err.message
+                  <>
+                    {err.message}{" "}
+                    {fitReps && (
+                      <button className="link" onClick={() => applyReps(fitReps)}>
+                        Use {fitReps} replications
+                      </button>
+                    )}
+                  </>
                 )}
               </>
             ) : (
@@ -490,6 +541,8 @@ export function App() {
             </button>
           </div>
         )}
+
+        <Intro />
 
         <Scenarios
           scenarios={scenarios}

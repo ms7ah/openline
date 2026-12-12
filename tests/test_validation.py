@@ -31,3 +31,25 @@ def test_deterministic_checks_are_exact(rows):
     for r in rows:
         if r.deterministic:
             assert r.rel_error < 1e-6, (r.case, r.metric)
+
+
+def test_readme_validation_table_matches_report():
+    """The README's summary must agree with VALIDATION.md, group by group."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    report = (root / "VALIDATION.md").read_text(encoding="utf-8")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    want = {
+        m[1]: (int(m[3]), int(m[2]))
+        for m in re.finditer(r"^\| (V\d+) [^|]+\| (\d+) \| (\d+) \|$", report, re.MULTILINE)
+    }
+    got = {
+        m[1]: (int(m[2]), int(m[3]))
+        for m in re.finditer(r"^\| (V\d+) [^|]+\|[^|]+\| (\d+) / (\d+) \|$", readme, re.MULTILINE)
+    }
+    assert len(want) == 10
+    assert got == want
+    total = sum(n for _, n in want.values())
+    assert f"{total} of {total} checks pass" in readme
