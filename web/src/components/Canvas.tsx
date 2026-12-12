@@ -80,7 +80,9 @@ const StationCard = memo(function StationCard({ data }: NodeProps<StationNode>) 
         <span className="node-name">{label(s)}</span>
         {m > 1 && <span className="node-machines">×{m}</span>}
       </div>
-      <div className="node-sub">{describeDist(s.process_time)}</div>
+      <div className="node-sub" title="Process time in minutes: exp = exponential(mean), LN = lognormal(mean, sd), N = normal(mean, sd), T = triangular(min, mode, max), U = uniform(min, max)">
+        {describeDist(s.process_time)}
+      </div>
       <div className="node-flags">
         {s.failures ? <span title="Breakdowns">⚠ breakdowns</span> : null}
         {s.scrap ? <span title="Scrap">{pct(s.scrap, 0)} scrap</span> : null}
@@ -117,7 +119,7 @@ const EndCard = memo(function EndCard({ data }: NodeProps<EndNode>) {
         ? `${num(summary.throughput_per_hour.mean)} / h`
         : "Finished goods"
       : src.type === "saturated"
-        ? "Always material"
+        ? "Material always ready"
         : src.type === "conwip"
           ? `CONWIP ${src.wip}`
           : `every ${describeDist(src.interarrival)}`;
@@ -158,7 +160,7 @@ function BufferEdge(props: EdgeProps<Edge<BufferEdgeData, "buffer">>) {
             className="buffer-chip nodrag nopan"
             style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}
             onClick={() => data.onSelect({ kind: "station", index: data.index, focus: "buffer" })}
-            title="Input buffer of the next station. Click to edit."
+            title={`Buffer: up to ${cap === null || cap === undefined ? "unlimited" : cap} jobs can wait here${data.queue !== undefined && data.queue !== null ? `; q = ${num(data.queue, 1)} waiting on average` : ""}. Click to edit.`}
           >
             <span className="buffer-cap">{cap === null || cap === undefined ? "∞" : cap}</span>
             {data.queue !== undefined && data.queue !== null && (

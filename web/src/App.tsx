@@ -39,6 +39,7 @@ import { ValidityProvider } from "./validity";
 
 const STORE = "openline:scenarios";
 const OLD_STORE = "openline:line"; // M5 kept a single line
+const BACKUP = "openline:before-share"; // your own work, kept when a share link opens
 
 interface Saved {
   scenarios: Scenario[];
@@ -112,6 +113,21 @@ function download(name: string, text: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 0);
 }
 
+/** "…(see the README)." with the README as a link. */
+function withReadmeLink(text: string) {
+  const parts = text.split("see the README");
+  if (parts.length !== 2) return text;
+  return (
+    <>
+      {parts[0]}see the{" "}
+      <a href="https://github.com/ms7ah/openline#quick-start" target="_blank" rel="noreferrer">
+        README
+      </a>
+      {parts[1]}
+    </>
+  );
+}
+
 const slug = (t: string | null | undefined, fallback: string) =>
   (t || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || fallback;
 
@@ -137,7 +153,11 @@ export function App() {
   const [result, setResult] = useState<Result | null>(null);
   // a server error belongs to the exact request that was sent
   const [failure, setFailure] = useState<{ err: ApiError; json: string; comparing: boolean } | null>(null);
-  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [notice, setNotice] = useState<{
+    text: string;
+    error?: boolean;
+    action?: { label: string; run: () => void };
+  } | null>(null);
   const [running, setRunning] = useState<null | "single" | "compare">(null);
   const [badFields, setBadFields] = useState(0);
   const abort = useRef<AbortController | null>(null);
@@ -207,7 +227,7 @@ export function App() {
 
   /** Start over from one line (New, an example, an import). */
   const replace = useCallback(
-    (doc: Scenario[], text?: string, autorun = false) => {
+    (doc: Scenario[], text?: string, autorun = false, action?: { label: string; run: () => void }) => {
       abort.current?.abort(); // a run of the old line must not land on the new one
       abort.current = null;
       setRunning(null);
@@ -216,45 +236,81 @@ export function App() {
       setResult(null);
       setFailure(null);
       setSelection({ kind: "run" });
-      setNotice(text ? { text } : null);
+      setNotice(text ? { text, action } : null);
       if (autorun) runWith(doc, 0, true);
     },
     [h, runWith, setActive],
   );
 
-  // a share link wins; else, on a first visit, open the four-station example already run
+  // On load: a share link wins; saved work is re-run; a first visit opens the
+  // four-station example already run. A link pasted later (hashchange) opens too.
   useEffect(() => {
-    const hash = window.location.hash;
-    const fromLink = hash.startsWith("#s=");
-    if (fromLink) {
+    const ex = fetchExamples()
+      .then((e) => (setExamples(e), e))
+      .catch(() => (setExamples([]), [] as Example[]));
+    const demo = async (text?: string) => {
+      const first = (await ex).find((x) => x.id === "four_station");
+      if (first) replace(single(structuredClone(first.line)), text, true);
+      else if (text) setNotice({ text, error: true });
+    };
+    const open = async (hash: string, initial: boolean) => {
       // drop the fragment so a reload keeps later edits instead of reopening the link
       history.replaceState(null, "", window.location.pathname + window.location.search);
-      readShareHash(hash)
-        .then((r) => {
-          if (!r) return;
-          const n = r.scenarios.length;
-          replace(r.scenarios, `Opened a shared ${n > 1 ? `set of ${n} scenarios` : "line"}. Your own line is one undo away.`, true);
-        })
-        .catch((e) => setNotice({ text: `Can't open this link. ${(e as Error).message}`, error: true }));
-    }
-    fetchExamples()
-      .then((ex) => {
-        setExamples(ex);
-        const first = ex.find((x) => x.id === "four_station");
-        if (!saved && !fromLink && first) replace(single(structuredClone(first.line)), undefined, true);
-      })
-      .catch(() => setExamples([]));
+      const mine = initial ? (saved ? localStorage.getItem(STORE) : null) : localStorage.getItem(STORE);
+      try {
+        const r = await readShareHash(hash);
+        if (!r) return;
+        if (mine) localStorage.setItem(BACKUP, mine);
+        const n = r.scenarios.length;
+        const what = n > 1 ? `set of ${n} scenarios` : "line";
+        replace(
+          r.scenarios,
+          mine ? `Opened a shared ${what}. Your own line is kept.` : `Opened a shared ${what}.`,
+          true,
+          mine ? { label: "Restore my line", run: restoreMine } : undefined,
+        );
+      } catch (e) {
+        const why = `Can't open this link. ${(e as Error).message}`;
+        if (initial && !saved) await demo(`${why} Showing the example line instead.`);
+        else setNotice({ text: why, error: true });
+      }
+    };
+    const hash = window.location.hash;
+    if (hash.startsWith("#s=")) open(hash, true);
+    else if (saved) runWith(saved.scenarios, saved.active, true);
+    else demo();
+    const onHash = () => {
+      if (window.location.hash.startsWith("#s=")) open(window.location.hash, false);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const onShare = async () => {
-    const url = window.location.origin + window.location.pathname + (await shareHash(scenarios));
+  function restoreMine() {
     try {
+      const t = localStorage.getItem(BACKUP);
+      if (!t) return;
+      replace(parseScenarios(t).scenarios, "Restored your line.", true);
+      localStorage.removeItem(BACKUP);
+    } catch {
+      setNotice({ text: "Your earlier line could not be read back.", error: true });
+    }
+  }
+
+  const onShare = async () => {
+    let url = "";
+    try {
+      url = window.location.origin + window.location.pathname + (await shareHash(scenarios));
       await navigator.clipboard.writeText(url);
       setNotice({
         text: `Link copied. It opens ${comparing ? `these ${scenarios.length} scenarios` : "this line"} for anyone with the link; nothing is stored on a server.`,
       });
     } catch {
-      setNotice({ text: `Copy this link: ${url}` });
+      setNotice(
+        url
+          ? { text: `Copy this link: ${url}` }
+          : { text: "This browser can't make share links. Use Export instead.", error: true },
+      );
     }
   };
 
@@ -524,7 +580,7 @@ export function App() {
                   </>
                 ) : (
                   <>
-                    {err.message}{" "}
+                    {withReadmeLink(err.message)}{" "}
                     {fitReps && (
                       <button className="link" onClick={() => applyReps(fitReps)}>
                         Use {fitReps} replications
@@ -534,7 +590,14 @@ export function App() {
                 )}
               </>
             ) : (
-              notice?.text
+              <>
+                {notice?.text}
+                {notice?.action && (
+                  <button className="link" onClick={notice.action.run}>
+                    {notice.action.label}
+                  </button>
+                )}
+              </>
             )}
             <button className="close" aria-label="Dismiss" onClick={() => (setFailure(null), setNotice(null))}>
               ×
@@ -658,7 +721,15 @@ export function App() {
           </section>
         )}
         <footer className="foot">
-          OpenLine · discrete-event simulation on SimPy ·{" "}
+          OpenLine · discrete-event simulation on SimPy, validated against queueing theory ·{" "}
+          <a href="https://github.com/ms7ah/openline" target="_blank" rel="noreferrer">
+            Source and README
+          </a>{" "}
+          ·{" "}
+          <a href="https://github.com/ms7ah/openline/blob/main/VALIDATION.md" target="_blank" rel="noreferrer">
+            Validation
+          </a>{" "}
+          ·{" "}
           <a href="/api/docs" target="_blank" rel="noreferrer">
             API
           </a>

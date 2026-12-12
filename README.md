@@ -35,7 +35,8 @@ that imports back. **Share** copies a link that opens the line and its scenarios
 travels in the link itself (after the #), so nothing is stored on a server.
 
 ```bash
-cd web && npm ci && npm run build && cd ..   # builds web/dist
+pip install -e ".[dev]" uvicorn              # engine, API and test tools
+cd web && npm ci && npm run build && cd ..   # builds web/dist (Node 20 or newer)
 uvicorn app:app --reload                     # UI at http://127.0.0.1:8000, API at /api
 ```
 
@@ -56,14 +57,24 @@ Four-station assembly line  (30 replications, 9120 min each after warm-up)
   WIP          8.60 ± 0.06 units
   Bottleneck   weld (main bottleneck in 100% of replications)
 
-  station       cap/h           busy        blocked        starved        queue   bottleneck sole/shift
-  -----------------------------------------------------------------------------------------------------
-  cut            15.0    78.7 ± 0.6%    21.3 ± 0.6%     0.0 ± 0.0%  0.00 ± 0.00                5% / 12%
-  weld           12.0    98.4 ± 0.2%     0.0 ± 0.0%     1.6 ± 0.2%  3.84 ± 0.05               77% / 17% ◀
-  paint          20.0    59.2 ± 0.3%     0.0 ± 0.0%    40.8 ± 0.3%  0.01 ± 0.00                 0% / 0%
-  assemble       13.3    88.9 ± 0.4%     0.0 ± 0.0%    11.1 ± 0.4%  0.69 ± 0.03                 1% / 6%
+  Where the time goes
+  station       cap/h     busy  blocked  starved   queue  bottleneck sole/shift
+  -----------------------------------------------------------------------------
+  cut            15.0    78.7%    21.3%     0.0%    0.00               5% / 12%
+  weld           12.0    98.4%     0.0%     1.6%    3.84            77% / 17% ◀
+  paint          20.0    59.2%     0.0%    40.8%    0.01                0% / 0%
+  assemble       13.3    88.9%     0.0%    11.1%    0.69                1% / 6%
 
-  ± = 95% confidence half-width across replications
+  OEE = availability x performance x quality (working hours)
+  station       availability  performance   quality             OEE
+  -----------------------------------------------------------------
+  cut                 100.0%        78.7%    100.0%     78.7 ± 0.6%
+  weld                100.0%        98.4%    100.0%     98.4 ± 0.2%
+  paint               100.0%        59.2%    100.0%     59.2 ± 0.3%
+  assemble            100.0%        88.9%    100.0%     88.9 ± 0.4%
+
+  ± = 95% confidence half-width across replications; tables show means
+  performance loss = time up but starved or blocked (speed losses not modelled)
   bottleneck sole/shift = share of time the station limited the line alone / in a hand-over
 ```
 
@@ -137,9 +148,16 @@ and where it breaks down.
 ## Development
 
 ```bash
-pytest -q          # engine tests
+pytest -q                                   # engine, API and validation tests
 ruff check . && ruff format --check .
+cd web && npm run typecheck && npm test     # web app: types and unit tests
 ```
+
+CI runs all of these on Python 3.12 and 3.13.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
 
 ## Web API
 

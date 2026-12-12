@@ -345,6 +345,10 @@ function RunPanel(p: InspectorProps) {
   );
 }
 
+let lastInput = 0;
+if (typeof window !== "undefined")
+  for (const t of ["pointerdown", "keydown"]) window.addEventListener(t, () => (lastInput = Date.now()), true);
+
 export function Inspector(p: InspectorProps) {
   const sel = p.selection;
   const ref = useRef<HTMLElement>(null);
@@ -353,8 +357,11 @@ export function Inspector(p: InspectorProps) {
     const el = ref.current;
     if (!el) return;
     el.scrollTop = 0;
-    // stacked layout: bring the panel into view when something is selected
-    if (window.matchMedia("(max-width: 900px)").matches && sel) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    // stacked layout: bring the panel into view when the user picked something
+    // (not when the app resets the selection on load or on opening a line)
+    const byUser = Date.now() - lastInput < 800;
+    if (byUser && window.matchMedia("(max-width: 900px)").matches && sel)
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   const stationOk = sel?.kind === "station" && !!p.line.stations[sel.index];
   return (

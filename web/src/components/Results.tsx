@@ -193,16 +193,16 @@ export function Results({
               <tr>
                 <th>Station</th>
                 <th title="Capacity after breakdowns, per working hour">Cap / h</th>
-                <th>Busy</th>
-                <th>Blocked</th>
-                <th>Starved</th>
-                <th>Queue</th>
-                <th>Wait (min)</th>
+                <th title="Share of time processing a job">Busy</th>
+                <th title="Finished a job but cannot pass it on: the next buffer is full">Blocked</th>
+                <th title="Idle with nothing to work on: the buffer in front is empty">Starved</th>
+                <th title="Average number of jobs waiting in front of the station">Queue</th>
+                <th title="Average time a job waits in front of the station">Wait (min)</th>
                 <th title="Share of time this station alone limited the line / shared it">Bottleneck</th>
                 <th title="Availability">A</th>
                 <th title="Performance: busy / operating time">P</th>
                 <th title="Quality: good / processed">Q</th>
-                <th>OEE</th>
+                <th title="Overall equipment effectiveness = availability × performance × quality">OEE</th>
               </tr>
             </thead>
             <tbody>
@@ -231,8 +231,9 @@ export function Results({
           </table>
         </div>
         <p className="note">
-          Means over replications{byWork ? "; busy, blocked and starved as shares of working time" : ""}; OEE shows its
-          95% interval. Bottleneck: share of time the station alone limited the
+          Means over replications{byWork ? "; busy, blocked and starved as shares of working time" : ""}. Blocked: done
+          but the next buffer is full. Starved: nothing to work on. OEE = availability × performance × quality, with
+          its 95% interval. Bottleneck: share of time the station alone limited the
           line / shared that role during a hand-over (Roser's active-period method).
         </p>
       </div>
