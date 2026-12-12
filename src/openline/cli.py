@@ -50,6 +50,11 @@ def render(s: Summary) -> str:
             f"{_fmt(st.blocked, 1, True):>15}{_fmt(st.starved, 1, True):>15}"
             f"{_fmt(st.avg_queue):>13}{bn:>24}{mark}"
         )
+    if any(st.predicted_wait is not None for st in s.stations):
+        out.append("")
+        out.append("  Queue time per station: simulated vs Kingman/VUT prediction (min)")
+        for st in s.stations:
+            out.append(f"    {st.id:<12}{_fmt(st.avg_wait):>16}   vs {st.predicted_wait:8.2f}")
     out.append("")
     out.append("  ± = 95% confidence half-width across replications")
     out.append(
@@ -68,7 +73,21 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--horizon", type=float, help="run length in minutes")
     r.add_argument("--warmup", type=float, help="warm-up in minutes")
     r.add_argument("--json", action="store_true", help="print the full result as JSON")
+    v = sub.add_parser("validate", help="run the validation suite and write VALIDATION.md")
+    v.add_argument("--profile", choices=["quick", "full"], default="full")
+    v.add_argument("--out", type=Path, default=Path("VALIDATION.md"))
+    v.add_argument("--charts", type=Path, default=Path("docs/validation"))
     a = p.parse_args(argv)
+
+    if a.cmd == "validate":
+        try:
+            from .report import build
+        except ImportError:  # pragma: no cover
+            print("openline: install the report extra: pip install -e '.[report]'", file=sys.stderr)
+            return 2
+        passed, total = build(a.out.resolve(), a.charts.resolve(), a.profile)
+        print(f"{passed}/{total} checks pass. Wrote {a.out}")
+        return 0 if passed == total else 1
 
     try:
         data = json.loads(a.file.read_text())

@@ -79,3 +79,38 @@ def test_event_hook_sees_every_job_event():
     kinds = [e for _, e, _, _ in events]
     assert kinds.count("depart") == r.departed == 10
     assert events[0] == (0.0, "release", 1, "a")
+
+
+def test_growing_wip_is_flagged_even_when_nominal_rates_look_fine():
+    # Arrivals every 1.0 min; both stations nominally faster, but the variable
+    # second station with a 1-place buffer blocks the first often enough to make
+    # its effective capacity drop below the arrival rate.
+    from openline import run
+
+    line = Line.model_validate(
+        {
+            "source": {"type": "arrivals", "interarrival": {"type": "exponential", "mean": 1.0}},
+            "stations": [
+                {"id": "a", "process_time": {"type": "exponential", "mean": 0.7}},
+                {
+                    "id": "b",
+                    "process_time": {"type": "lognormal", "mean": 0.8, "sd": 2.0},
+                    "buffer": 1,
+                },
+            ],
+            "run": {"horizon": 30000, "warmup": 500, "replications": 3},
+        }
+    )
+    assert line.warnings() == []  # the static check cannot see it
+    s, _ = run(line)
+    assert any("WIP kept growing" in w and "'a'" in w for w in s.warnings)
+
+
+def test_stable_line_has_no_growth_warning():
+    from openline import run
+
+    s, _ = run(
+        _line(source={"type": "arrivals", "interarrival": {"type": "exponential", "mean": 4.0}})
+    )
+    assert s.warnings == []
+    assert all(st.predicted_wait is not None for st in s.stations)

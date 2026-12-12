@@ -9,6 +9,7 @@ from dataclasses import asdict
 import numpy as np
 from pydantic import BaseModel
 
+from .analytic import kingman_line
 from .engine import ReplicationResult, simulate_once
 from .model import Line
 
@@ -112,6 +113,7 @@ class StationSummary(BaseModel):
     sole_bottleneck: Estimate  # share of time this station alone limited the line
     shifting_bottleneck: Estimate  # share of time it shared the role during a hand-over
     bottleneck_share: float  # share of replications where this station was the main bottleneck
+    predicted_wait: float | None = None  # Kingman/VUT queue time (min), open lines only
 
 
 class Summary(BaseModel):
@@ -129,6 +131,26 @@ class Summary(BaseModel):
     wip_trace: list[tuple[float, int]] | None = None
 
 
+def _empirical_warnings(line: Line, reps: list[ReplicationResult]) -> list[str]:
+    out = []
+    growing = sum(r.wip_growing for r in reps)
+    if growing * 2 >= len(reps):
+        first = float(np.mean([r.wip_first_half for r in reps]))
+        second = float(np.mean([r.wip_second_half for r in reps]))
+        worst = max(
+            range(len(line.stations)),
+            key=lambda i: float(np.mean([r.stations[i].avg_queue for r in reps])),
+        )
+        out.append(
+            f"WIP kept growing during the run (average {first:.1f} in the first half, "
+            f"{second:.1f} in the second), so the line never settled and the results depend on "
+            f"run length. The longest queue is in front of '{line.stations[worst].id}'. "
+            "Blocking from small buffers can push a station past its capacity even when the "
+            "nominal rates look fine."
+        )
+    return out
+
+
 def run(line: Line, *, trace_points: int = 0) -> tuple[Summary, list[ReplicationResult]]:
     """Run all replications of ``line`` and summarise them."""
     reps = [
@@ -142,6 +164,7 @@ def summarise(line: Line, reps: list[ReplicationResult], *, trace_points: int = 
     n = len(reps)
     caps = line.capacity_per_hour()
     bn_counts = Counter(r.bottleneck for r in reps)
+    predicted = kingman_line(line)
     stations = []
     for i, s in enumerate(line.stations):
         per = [asdict(r.stations[i]) for r in reps]
@@ -152,6 +175,7 @@ def summarise(line: Line, reps: list[ReplicationResult], *, trace_points: int = 
                 machines=s.machines,
                 capacity_per_hour=caps[i],
                 bottleneck_share=bn_counts.get(i, 0) / n,
+                predicted_wait=predicted[i] if predicted else None,
                 **{
                     k: estimate(p[k] for p in per)
                     for k in (
@@ -185,6 +209,6 @@ def summarise(line: Line, reps: list[ReplicationResult], *, trace_points: int = 
         bottleneck=line.stations[bn_index].id,
         bottleneck_share=bn_n / n,
         stations=stations,
-        warnings=line.warnings(),
+        warnings=line.warnings() + _empirical_warnings(line, reps),
         wip_trace=trace if trace_points else None,
     )

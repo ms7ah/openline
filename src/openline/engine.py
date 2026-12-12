@@ -154,6 +154,14 @@ class ReplicationResult:
     wip_at_end: int
     stations: list[StationResult]
     wip_trace: list[tuple[float, int]] | None = None
+    # Average WIP in the first and second half of the window. A large rise means
+    # the line never reached steady state (unstable, or run far too short).
+    wip_first_half: float = 0.0
+    wip_second_half: float = 0.0
+
+    @property
+    def wip_growing(self) -> bool:
+        return self.wip_second_half > 1.25 * self.wip_first_half + 2
 
     @property
     def bottleneck(self) -> int:
@@ -187,6 +195,7 @@ class _Sim:
         self.rngs = [stream(self.run.seed, replication, "station:" + s.id) for s in line.stations]
         self.src_rng = stream(self.run.seed, replication, "source")
         self.system_wip = TimeAverage()
+        self.wip_late = TimeAverage()  # reset at the middle of the window
         self.cycle_times: list[float] = []
         self.next_id = 0
         self.released = 0
@@ -206,6 +215,7 @@ class _Sim:
     # -- bookkeeping ---------------------------------------------------------
     def _wip(self, delta: int) -> None:
         self.system_wip.add(self.env.now, delta)
+        self.wip_late.add(self.env.now, delta)
         if self.trace is not None:
             self.trace.append((self.env.now, int(self.system_wip.value)))
 
@@ -237,6 +247,10 @@ class _Sim:
             if st.active_since is not None:
                 st.active_since = now
             st.active_periods.clear()
+
+    def _midpoint(self):
+        yield self.env.timeout((self.run.warmup + self.run.horizon) / 2)
+        self.wip_late.reset(self.env.now)
 
     def _arrivals(self, src: ArrivalSource):
         slot0 = self.slots[0]
@@ -337,6 +351,7 @@ class _Sim:
         src = self.line.source
         if self.run.warmup > 0:
             env.process(self._warmup())
+        env.process(self._midpoint())
         if isinstance(src, ArrivalSource):
             env.process(self._arrivals(src))
         elif isinstance(src, ConwipSource):
@@ -396,6 +411,8 @@ class _Sim:
             wip_at_end=int(self.system_wip.value),
             stations=stations,
             wip_trace=self.trace,
+            wip_first_half=2 * self.system_wip.mean(now) - self.wip_late.mean(now),
+            wip_second_half=self.wip_late.mean(now),
         )
 
 

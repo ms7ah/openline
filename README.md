@@ -5,7 +5,7 @@ Build a serial line (stations, buffers, parallel machines), run it, and get thro
 bottleneck, WIP, cycle time and a busy / blocked / starved breakdown for every station, with 95%
 confidence intervals across replications.
 
-Status: **M1, engine core.** A web builder and a validation report against queueing theory are next.
+Status: **M2, engine validated.** See **[VALIDATION.md](VALIDATION.md)**: the engine is checked against exact results from queueing theory (M/M/1, M/M/c, M/M/1/K, Jackson networks, an exact Markov-chain solution for finite buffers) and Factory Physics (Penny Fab under CONWIP, solved exactly by mean-value analysis), and its 95% confidence intervals are shown to cover the true value about 95% of the time.
 
 ## Quick start
 
@@ -61,6 +61,18 @@ exceeds its capacity with an unlimited buffer (WIP grows for as long as the run 
 
 All times are in minutes. Each station draws from its own random stream keyed by its id, so
 scenarios that share stations use common random numbers.
+
+## Validation
+
+```bash
+pip install -e ".[report]"
+openline validate              # full run, writes VALIDATION.md and docs/validation/*.svg
+pytest -q tests/test_validation.py   # the same checks, shorter runs (CI)
+```
+
+For open lines with unlimited buffers, results also show a **Kingman/VUT prediction** of each
+station's queue time next to the simulated value, so you can see where the textbook formula holds
+and where it breaks down.
 
 ## Development
 
