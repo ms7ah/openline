@@ -6,7 +6,23 @@ bottleneck, WIP, cycle time, OEE and a busy / blocked / starved / down / off-shi
 every station, with 95% confidence intervals across replications. Stations can break down, the
 line can follow a shift calendar, and stations can scrap a share of their jobs.
 
-Status: **M3, breakdowns, shifts, scrap and OEE.** The engine is validated: See **[VALIDATION.md](VALIDATION.md)**: the engine is checked against exact results from queueing theory (M/M/1, M/M/c, M/M/1/K, Jackson networks, an exact Markov-chain solution for finite buffers) and Factory Physics (Penny Fab under CONWIP, solved exactly by mean-value analysis), and its 95% confidence intervals are shown to cover the true value about 95% of the time.
+Status: **M5, web app.** The engine is validated: See **[VALIDATION.md](VALIDATION.md)**: the engine is checked against exact results from queueing theory (M/M/1, M/M/c, M/M/1/K, Jackson networks, an exact Markov-chain solution for finite buffers) and Factory Physics (Penny Fab under CONWIP, solved exactly by mean-value analysis), and its 95% confidence intervals are shown to cover the true value about 95% of the time.
+
+![OpenLine in the browser: a four-station line with the weld station highlighted as the bottleneck](docs/screenshot.png)
+
+## Web app
+
+Build the line on a canvas (add, drag to reorder, click a station or buffer to edit it), press
+Run, and get throughput, cycle time and WIP with 95% intervals, the bottleneck highlighted on the
+canvas, where each station's time goes, WIP over time and OEE per station. Lines import and export
+as the same JSON the command line uses. Problems are flagged on the field before anything is sent.
+
+```bash
+cd web && npm ci && npm run build && cd ..   # builds web/dist
+uvicorn app:app --reload                     # UI at http://127.0.0.1:8000, API at /api
+```
+
+For UI work, `cd web && npm run dev` serves the UI with hot reload and proxies `/api` to port 8000.
 
 ## Quick start
 

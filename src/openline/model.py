@@ -241,7 +241,7 @@ class Line(_Strict):
         src = self.source
         if isinstance(src, SaturatedSource) and self.stations[0].buffer is not None:
             out.append(
-                f"Station '{self.stations[0].id}': its buffer is ignored because the source "
+                f"Station '{self.stations[0].label}': its buffer is ignored because the source "
                 "is saturated (raw material is always available)."
             )
         if isinstance(src, ConwipSource):
@@ -265,7 +265,7 @@ class Line(_Strict):
                     else ""
                 )
                 out.append(
-                    f"Station '{s.id}' is unstable: work arrives at {inflow:.2f}/h but it can only "
+                    f"Station '{s.label}' is unstable: work arrives at {inflow:.2f}/h but it can only "
                     f"process {caps[j]:.2f}/h{why} and its buffer is unlimited, so WIP and cycle "
                     "time grow for as long as the run lasts. Add capacity, slow the source, or "
                     "give it a finite buffer."

@@ -26,7 +26,7 @@ import numpy as np
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -368,11 +368,6 @@ async def _crash(_: Request, exc: Exception) -> JSONResponse:
 def _json(model: BaseModel) -> Response:
     # Pydantic's JSON writer turns NaN/inf into null; Starlette's encoder would raise.
     return Response(model.model_dump_json(by_alias=True), media_type="application/json")
-
-
-@app.get("/", include_in_schema=False)
-def root() -> RedirectResponse:
-    return RedirectResponse("/api/docs")
 
 
 @app.get("/api/health")
