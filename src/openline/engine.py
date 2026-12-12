@@ -28,6 +28,8 @@ class MachineState(str, Enum):
     STARVED = "starved"  # idle, nothing to work on
     BUSY = "busy"
     BLOCKED = "blocked"  # holding a finished job, next station full
+    DOWN = "down"  # broken, under repair
+    OFF_SHIFT = "off_shift"  # outside working hours (overrides everything else)
 
 
 def stream(seed: int, replication: int, key: str) -> np.random.Generator:
@@ -86,8 +88,9 @@ class StationStats:
     wip: TimeAverage = field(default_factory=TimeAverage)
     waits: list[float] = field(default_factory=list)
     sojourns: list[float] = field(default_factory=list)
-    completed: int = 0
-    # Active periods (all machines busy) for the active-period bottleneck method.
+    completed: int = 0  # jobs that left the station in the window (good + scrapped)
+    scrapped: int = 0
+    # Active periods (all machines busy or down) for the active-period bottleneck method.
     active_since: float | None = None
     active_periods: list[tuple[float, float]] = field(default_factory=list)
 
@@ -96,22 +99,49 @@ class StationStats:
 
 
 class Machine:
-    """One machine of a station. Every state change goes through ``set``, so
-    time in each state is accumulated explicitly rather than as a residual."""
+    """One machine of a station. Its reported state combines what it is doing
+    (``activity``: starved, busy or blocked), whether it is broken, and the
+    shift calendar: off-shift beats down beats activity. Every change goes
+    through ``_apply``, so time in each state is accumulated explicitly."""
 
-    __slots__ = ("state", "stats")
+    __slots__ = ("activity", "broken", "calendar", "state", "stats")
 
-    def __init__(self, stats: StationStats, now: float) -> None:
+    def __init__(self, stats: StationStats, now: float, calendar=None) -> None:
         self.stats = stats
-        self.state = MachineState.STARVED
+        self.calendar = calendar
+        self.activity = MachineState.STARVED
+        self.broken = False
+        self.state = self._effective(now)
         stats.state[self.state].add(now, +1)
 
-    def set(self, now: float, new: MachineState) -> None:
+    def _effective(self, now: float) -> MachineState:
+        if self.calendar is not None and not self.calendar.is_open(now):
+            return MachineState.OFF_SHIFT
+        if self.broken:
+            return MachineState.DOWN
+        return self.activity
+
+    def set(self, now: float, activity: MachineState) -> None:
+        self.activity = activity
+        self._apply(now)
+
+    def set_broken(self, now: float, broken: bool) -> None:
+        self.broken = broken
+        self._apply(now)
+
+    def refresh(self, now: float) -> None:
+        """Re-evaluate after a shift boundary."""
+        self._apply(now)
+
+    def _apply(self, now: float) -> None:
+        new = self._effective(now)
         st = self.stats
-        st.state[self.state].add(now, -1)
-        st.state[new].add(now, +1)
-        self.state = new
-        active = st.state[MachineState.BUSY].value >= st.machines
+        if new != self.state:
+            st.state[self.state].add(now, -1)
+            st.state[new].add(now, +1)
+            self.state = new
+        busy = st.state[MachineState.BUSY].value + st.state[MachineState.DOWN].value
+        active = busy >= st.machines
         if active and st.active_since is None:
             # A zero-length gap (job done, next job taken at the same instant)
             # does not end an active period: merge with the period just closed.
@@ -135,10 +165,20 @@ class StationResult:
     avg_wip: float
     avg_wait: float  # minutes in buffer before starting service
     avg_time_in_station: float
-    throughput_per_hour: float
+    throughput_per_hour: float  # jobs leaving the station (good + scrapped)
+    down: float = 0.0  # share of machine time broken (during working hours)
+    off_shift: float = 0.0  # share of machine time outside working hours
     capacity_per_hour: float = 0.0
+    scrapped: int = 0
+    availability: float = 1.0  # OEE: (planned - down) / planned
+    performance: float = 0.0  # OEE: ideal time for the jobs processed / operating time
+    quality: float = 1.0  # OEE: good / processed
     sole_bottleneck: float = 0.0  # share of time this station was the sole bottleneck
     shifting_bottleneck: float = 0.0  # share of time it shared the bottleneck role
+
+    @property
+    def oee(self) -> float:
+        return self.availability * self.performance * self.quality
 
 
 @dataclass
@@ -151,6 +191,7 @@ class ReplicationResult:
     loss_probability: float
     released: int
     departed: int
+    scrapped: int
     wip_at_end: int
     stations: list[StationResult]
     # Jobs counted where they physically are at the end (buffers + machines),
@@ -197,6 +238,15 @@ class _Sim:
         ]
         self.rngs = [stream(self.run.seed, replication, "station:" + s.id) for s in line.stations]
         self.src_rng = stream(self.run.seed, replication, "source")
+        self.fail_rngs = [
+            stream(self.run.seed, replication, "failures:" + s.id) for s in line.stations
+        ]
+        self.scrap_rngs = [
+            stream(self.run.seed, replication, "scrap:" + s.id) for s in line.stations
+        ]
+        self.calendar = line.calendar
+        self.machines: list[Machine] = []
+        self.scrapped = 0
         self.system_wip = TimeAverage()
         self.wip_late = TimeAverage()  # reset at the middle of the window
         self.cycle_times: list[float] = []
@@ -290,18 +340,60 @@ class _Sim:
                 job.slot = (slot0, req)
             self._enter(0, job)
 
+    def _wait_for_shift(self, m: Machine):
+        """Yield until the calendar is open (no-op without a calendar)."""
+        cal = self.calendar
+        while cal is not None and not cal.is_open(self.env.now):
+            yield self.env.timeout(cal.next_open(self.env.now) - self.env.now)
+
+    def _process(self, i: int, m: Machine, work: float, fail: list[float]):
+        """Spend ``work`` minutes of processing on machine ``m``, pausing for
+        shift ends and stopping for breakdowns (preempt-resume)."""
+        env = self.env
+        cal = self.calendar
+        failures = self.line.stations[i].failures
+        frng = self.fail_rngs[i]
+        while work > 1e-12:
+            if cal is not None and not cal.is_open(env.now):
+                yield from self._wait_for_shift(m)
+                continue
+            chunk = work
+            if cal is not None:
+                chunk = min(chunk, cal.period_end(env.now) - env.now)
+            if failures is not None:
+                chunk = min(chunk, fail[0])
+            yield env.timeout(chunk)
+            work -= chunk
+            if failures is not None:
+                fail[0] -= chunk
+                if fail[0] <= 1e-12:
+                    m.set_broken(env.now, True)
+                    if self.hook:
+                        self.hook(env.now, "breakdown", 0, self.line.stations[i].id)
+                    yield env.timeout(failures.ttr.sample(frng))
+                    m.set_broken(env.now, False)
+                    if self.hook:
+                        self.hook(env.now, "repaired", 0, self.line.stations[i].id)
+                    fail[0] = failures.ttf.sample(frng)
+
     def _machine(self, i: int):
         env = self.env
         station = self.line.stations[i]
         sid = station.id
         st = self.stats[i]
         rng = self.rngs[i]
+        srng = self.scrap_rngs[i]
         hook = self.hook
         last = i == len(self.line.stations) - 1
         saturated = i == 0 and isinstance(self.line.source, SaturatedSource)
-        m = Machine(st, env.now)
+        m = Machine(st, env.now, self.calendar)
+        self.machines.append(m)
+        # operating time left until this machine's next failure (a list so the
+        # processing helper can update it in place)
+        fail = [station.failures.ttf.sample(self.fail_rngs[i])] if station.failures else [0.0]
 
         while True:
+            yield from self._wait_for_shift(m)
             if saturated:
                 job = self._new_job()
                 self._enter(0, job, queued=False)
@@ -315,12 +407,13 @@ class _Sim:
             m.set(env.now, MachineState.BUSY)
             if hook:
                 hook(env.now, "start", job.id, sid)
-            yield env.timeout(station.process_time.sample(rng))
+            yield from self._process(i, m, station.process_time.sample(rng), fail)
             if hook:
                 hook(env.now, "finish", job.id, sid)
+            scrapped = station.scrap > 0 and srng.random() < station.scrap
 
-            # Hand the finished job on, blocking until the next station has room.
-            nxt_slot = None if last else self.slots[i + 1]
+            # Hand a good job on, blocking until the next station has room.
+            nxt_slot = None if (last or scrapped) else self.slots[i + 1]
             if nxt_slot is not None:
                 req = nxt_slot.request()
                 if not req.triggered:
@@ -336,17 +429,23 @@ class _Sim:
             if self.in_window:
                 st.sojourns.append(env.now - job.arrived_at_station)
                 st.completed += 1
+                st.scrapped += scrapped
 
-            if last:
-                self.departed += 1
+            if last or scrapped:
                 self._wip(-1)
                 if job.conwip is not None:
                     self.conwip.release(job.conwip)
-                if self.in_window:
-                    self.departed_in_window += 1
-                    self.cycle_times.append(env.now - job.released)
-                if hook:
-                    hook(env.now, "depart", job.id, sid)
+                if scrapped:
+                    self.scrapped += 1
+                    if hook:
+                        hook(env.now, "scrap", job.id, sid)
+                else:
+                    self.departed += 1
+                    if self.in_window:
+                        self.departed_in_window += 1
+                        self.cycle_times.append(env.now - job.released)
+                    if hook:
+                        hook(env.now, "depart", job.id, sid)
             else:
                 if nxt_slot is not None:
                     job.slot = (nxt_slot, req)
@@ -354,6 +453,14 @@ class _Sim:
                     hook(env.now, "move", job.id, self.line.stations[i + 1].id)
                 self._enter(i + 1, job)
             m.set(env.now, MachineState.STARVED)
+
+    def _shift_changes(self):
+        """Re-evaluate every machine's state at each calendar boundary."""
+        cal = self.calendar
+        while True:
+            yield self.env.timeout(cal.period_end(self.env.now) - self.env.now)
+            for m in self.machines:
+                m.refresh(self.env.now)
 
     # -- run -----------------------------------------------------------------
     def execute(self) -> ReplicationResult:
@@ -369,6 +476,8 @@ class _Sim:
         for i, s in enumerate(self.line.stations):
             for _ in range(s.machines):
                 env.process(self._machine(i))
+        if self.calendar is not None:
+            env.process(self._shift_changes())
         env.run(until=self.run.horizon)
 
         now = env.now
@@ -383,12 +492,26 @@ class _Sim:
             now,
             tie_break=self.line.capacity_per_hour(),
         )
+        if self.calendar is not None:
+            # A line has no bottleneck while it is closed: express the shares
+            # as fractions of working time.
+            open_min = self.calendar.open_minutes(self.run.warmup, now)
+            scale = (now - self.run.warmup) / open_min if open_min > 0 else 0.0
+            sole = [x * scale for x in sole]
+            shifting = [x * scale for x in shifting]
+        caps = self.line.capacity_per_hour()
         stations = []
         for k, (s, st) in enumerate(zip(self.line.stations, self.stats, strict=True)):
             c = s.machines
-            util = st.state[MachineState.BUSY].mean(now) / c
-            blocked = st.state[MachineState.BLOCKED].mean(now) / c
-            starved = st.state[MachineState.STARVED].mean(now) / c
+            share = {state: ta.mean(now) / c for state, ta in st.state.items()}
+            util = share[MachineState.BUSY]
+            blocked = share[MachineState.BLOCKED]
+            starved = share[MachineState.STARVED]
+            down = share[MachineState.DOWN]
+            planned = 1.0 - share[MachineState.OFF_SHIFT]
+            operating = planned - down
+            window_min = window_h * 60
+            ideal = s.process_time.mean * st.completed  # machine-minutes needed, ideal speed
             stations.append(
                 StationResult(
                     id=s.id,
@@ -400,9 +523,13 @@ class _Sim:
                     avg_wait=float(np.mean(st.waits)) if st.waits else 0.0,
                     avg_time_in_station=float(np.mean(st.sojourns)) if st.sojourns else 0.0,
                     throughput_per_hour=st.completed / window_h,
-                    capacity_per_hour=60 * c / s.process_time.mean
-                    if s.process_time.mean > 0
-                    else float("inf"),
+                    down=down,
+                    off_shift=share[MachineState.OFF_SHIFT],
+                    capacity_per_hour=caps[k],
+                    scrapped=st.scrapped,
+                    availability=operating / planned if planned > 0 else 0.0,
+                    performance=ideal / (c * window_min * operating) if operating > 0 else 0.0,
+                    quality=(st.completed - st.scrapped) / st.completed if st.completed else 1.0,
                     sole_bottleneck=sole[k],
                     shifting_bottleneck=shifting[k],
                 )
@@ -418,6 +545,7 @@ class _Sim:
             else 0.0,
             released=self.released,
             departed=self.departed,
+            scrapped=self.scrapped,
             wip_at_end=int(self.system_wip.value),
             jobs_present_at_end=sum(len(q.items) for q in self.queues) + self.on_machines,
             stations=stations,

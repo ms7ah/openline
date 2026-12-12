@@ -41,26 +41,55 @@ def render(s: Summary) -> str:
     for w in s.warnings:
         out.append(f"  WARNING      {w}")
     out.append("")
-    hdr = (
-        f"  {'station':<12}{'cap/h':>7}{'busy':>15}{'blocked':>15}{'starved':>15}"
-        f"{'queue':>13}{'bottleneck sole/shift':>24}"
-    )
+    has_down = any(st.down.mean > 0 for st in s.stations)
+    has_off = any(st.off_shift.mean > 0 for st in s.stations)
+    cols = [
+        ("station", 12, "<"),
+        ("cap/h", 7, ">"),
+        ("busy", 9, ">"),
+        ("blocked", 9, ">"),
+        ("starved", 9, ">"),
+    ]
+    if has_down:
+        cols.append(("down", 8, ">"))
+    if has_off:
+        cols.append(("off-shift", 10, ">"))
+    cols += [("queue", 8, ">"), ("OEE", 7, ">"), ("bottleneck sole/shift", 23, ">")]
+    hdr = "  " + "".join(f"{name:{al}{w}}" for name, w, al in cols)
     out += [hdr, "  " + "-" * (len(hdr) - 2)]
+    pct = lambda e: f"{e.mean:.1%}"
     for st in s.stations:
         mark = " ◀" if st.id == s.bottleneck else ""
-        bn = f"{st.sole_bottleneck.mean:.0%} / {st.shifting_bottleneck.mean:.0%}"
+        cells = [
+            st.id,
+            f"{st.capacity_per_hour:.1f}",
+            pct(st.utilisation),
+            pct(st.blocked),
+            pct(st.starved),
+        ]
+        if has_down:
+            cells.append(pct(st.down))
+        if has_off:
+            cells.append(pct(st.off_shift))
+        cells += [
+            f"{st.avg_queue.mean:.2f}",
+            f"{st.oee.mean:.0%}",
+            f"{st.sole_bottleneck.mean:.0%} / {st.shifting_bottleneck.mean:.0%}",
+        ]
         out.append(
-            f"  {st.id:<12}{st.capacity_per_hour:>7.1f}{_fmt(st.utilisation, 1, True):>15}"
-            f"{_fmt(st.blocked, 1, True):>15}{_fmt(st.starved, 1, True):>15}"
-            f"{_fmt(st.avg_queue):>13}{bn:>24}{mark}"
+            "  " + "".join(f"{c:{al}{w}}" for c, (_, w, al) in zip(cells, cols, strict=True)) + mark
         )
+    if s.scrap_rate.mean > 0:
+        out.append("")
+        out.append(f"  Scrap: {_fmt(s.scrap_rate, 1, True)} of finished jobs")
     if s.bottleneck is not None and any(st.predicted_wait is not None for st in s.stations):
         out.append("")
         out.append("  Queue time per station: simulated vs Kingman/VUT prediction (min)")
         for st in s.stations:
             out.append(f"    {st.id:<12}{_fmt(st.avg_wait):>16}   vs {st.predicted_wait:8.2f}")
     out.append("")
-    out.append("  ± = 95% confidence half-width across replications")
+    out.append("  ± = 95% confidence half-width across replications; table shows means")
+    out.append("  OEE = availability x performance x quality, over working hours")
     out.append(
         "  bottleneck sole/shift = share of time the station limited the line alone / in a hand-over"
     )

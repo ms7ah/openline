@@ -78,9 +78,10 @@ def _det(v: float) -> dict:
     return {"type": "deterministic", "value": v}
 
 
-def _line(stations, source, horizon, warmup, reps, seed=20270120) -> Line:
+def _line(stations, source, horizon, warmup, reps, seed=20270120, calendar=None) -> Line:
     return Line.model_validate(
         {
+            "calendar": calendar,
             "stations": [
                 {"id": f"s{i + 1}", **s} if "id" not in s else s for i, s in enumerate(stations)
             ],
@@ -344,6 +345,129 @@ def v6_factory_physics(p: Profile) -> list[Check]:
     return out
 
 
+def v7_breakdowns_shifts_quality(p: Profile) -> list[Check]:
+    """Availability, shift calendars, scrap and OEE on lines where the long-run
+    answer is known exactly."""
+    out = []
+    days = max(10, int(p.jobs / 1440))
+    horizon, warmup = 1440 * (days + 1), 1440
+    fail = {"mtbf": 90.0, "mttr": 10.0}
+
+    # Saturated single machine, deterministic 1-min jobs, exponential failures:
+    # renewal-reward gives availability MTBF/(MTBF+MTTR) = 0.9 and TH = 54/h.
+    line = _line(
+        [{"process_time": _det(1.0), "failures": fail}],
+        {"type": "saturated"},
+        horizon,
+        warmup,
+        p.reps,
+    )
+    s, _ = run(line)
+    case = "1 machine, 1-min jobs, failures MTBF 90 / MTTR 10 (operating time), saturated"
+    out.append(
+        _chk("V7", case, "throughput (/h)", 54.0, s.throughput_per_hour, "60 x MTBF/(MTBF+MTTR)")
+    )
+    out.append(
+        _chk("V7", case, "OEE availability", 0.9, s.stations[0].availability, "MTBF/(MTBF+MTTR)")
+    )
+
+    # Same machine with exponential repair AND exponential jobs, fed by Poisson
+    # arrivals: utilisation (busy share) must equal lambda x te regardless.
+    line = _line(
+        [{"process_time": _exp(1.0), "failures": fail}], _arrivals(1 / 0.6), horizon, warmup, p.reps
+    )
+    s, _ = run(line)
+    case = "M/M/1 with failures, lambda = 0.6/min, MTBF 90 / MTTR 10"
+    out.append(
+        _chk("V7", case, "busy share", 0.6, s.stations[0].utilisation, "flow balance: lambda x te")
+    )
+    out.append(
+        _chk(
+            "V7",
+            case,
+            "down share",
+            0.6 * 10 / 90,
+            s.stations[0].down,
+            "busy x MTTR / MTBF (failures per operating minute x repair)",
+        )
+    )
+
+    # Shift calendar: 8 h on, 16 h off, deterministic jobs: exactly a third of capacity.
+    cal = {"periods": [{"minutes": 480}, {"minutes": 960, "working": False}]}
+    line = _line(
+        [{"process_time": _det(1.0)}, {"process_time": _det(0.5), "buffer": 2}],
+        {"type": "saturated"},
+        1440 * 6,
+        1440,
+        1,
+        calendar=cal,
+    )
+    s, _ = run(line)
+    case = "2 machines, deterministic, one 8-hour shift a day"
+    out.append(
+        Check(
+            "V7",
+            case,
+            "throughput per clock hour",
+            20.0,
+            s.throughput_per_hour.mean,
+            0,
+            "60 x 8/24",
+            True,
+        )
+    )
+    out.append(
+        Check("V7", case, "off-shift share", 2 / 3, s.stations[0].off_shift.mean, 0, "16/24", True)
+    )
+    out.append(
+        Check(
+            "V7",
+            case,
+            "OEE of the bottleneck",
+            1.0,
+            s.stations[0].oee.mean,
+            0,
+            "no losses inside working hours",
+            True,
+        )
+    )
+
+    # Scrap and quality: 10% scrap at station 1 of 2.
+    line = _line(
+        [
+            {"process_time": _det(1.0), "scrap": 0.1, "failures": fail},
+            {"process_time": _det(0.5), "buffer": 3},
+        ],
+        {"type": "saturated"},
+        horizon,
+        warmup,
+        p.reps,
+    )
+    s, _ = run(line)
+    case = "Failures as above + 10% scrap at station 1, saturated"
+    out.append(
+        _chk(
+            "V7",
+            case,
+            "good throughput (/h)",
+            54.0 * 0.9,
+            s.throughput_per_hour,
+            "60 x A x (1 - scrap)",
+        )
+    )
+    out.append(
+        _chk(
+            "V7",
+            case,
+            "OEE at station 1",
+            0.9 * 1.0 * 0.9,
+            s.stations[0].oee,
+            "A x P x Q = 0.9 x 1 x 0.9",
+        )
+    )
+    return out
+
+
 def v8_two_station(p: Profile) -> list[Check]:
     out = []
     for mu1, mu2, b in [(1.0, 1.0, 0), (1.0, 1.0, 3), (1.0, 0.8, 1), (0.8, 1.0, 2)]:
@@ -515,27 +639,28 @@ def v10_conservation(p: Profile) -> list[Check]:
     ]:
         line = _line(
             [
-                {"process_time": _exp(0.8)},
-                {"process_time": _exp(1.0), "buffer": 1},
-                {"process_time": _exp(0.9), "buffer": 0, "machines": 2},
+                {"process_time": _exp(0.8), "scrap": 0.05},
+                {"process_time": _exp(1.0), "buffer": 1, "failures": {"mtbf": 50, "mttr": 5}},
+                {"process_time": _exp(0.9), "buffer": 0, "machines": 2, "scrap": 0.02},
             ],
             src,
             20000,
             100,
             1,
+            calendar={"periods": [{"minutes": 400}, {"minutes": 80, "working": False}]},
         )
         bad = 0
         gap = 0.0
         for rep in range(10):
             r = simulate_once(line, rep)
-            bad += r.released - r.departed != r.jobs_present_at_end
+            bad += r.released - r.departed - r.scrapped != r.jobs_present_at_end
             gap = max(gap, abs(sum(st.avg_wip for st in r.stations) - r.avg_wip) / r.avg_wip)
-        case = f"3 stations, finite buffers, {name} source, 10 runs"
+        case = f"3 stations, finite buffers, failures, scrap, shifts, {name} source, 10 runs"
         out.append(
             Check(
                 "V10",
                 case,
-                "runs where released - departed != jobs found in line",
+                "runs where released - departed - scrapped != jobs found",
                 0.0,
                 float(bad),
                 0,
@@ -564,6 +689,7 @@ SUITE: list[Callable[[Profile], list[Check]]] = [
     v3_mmc,
     v4_jackson,
     v6_factory_physics,
+    v7_breakdowns_shifts_quality,
     v8_two_station,
     v9_reproducibility,
     v10_conservation,

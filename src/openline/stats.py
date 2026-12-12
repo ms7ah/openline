@@ -110,6 +110,12 @@ class StationSummary(BaseModel):
     avg_wait: Estimate
     avg_time_in_station: Estimate
     throughput_per_hour: Estimate
+    down: Estimate
+    off_shift: Estimate
+    availability: Estimate
+    performance: Estimate
+    quality: Estimate
+    oee: Estimate
     sole_bottleneck: Estimate  # share of time this station alone limited the line
     shifting_bottleneck: Estimate  # share of time it shared the role during a hand-over
     bottleneck_share: float  # share of replications where this station was the main bottleneck
@@ -124,6 +130,7 @@ class Summary(BaseModel):
     avg_wip: Estimate
     avg_cycle_time: Estimate
     loss_probability: Estimate
+    scrap_rate: Estimate  # scrapped / (scrapped + good) over the whole run
     bottleneck: str | None  # None when no job completed
     bottleneck_share: float
     stations: list[StationSummary]
@@ -243,6 +250,7 @@ def summarise(line: Line, reps: list[ReplicationResult], *, trace_points: int = 
                 capacity_per_hour=caps[i],
                 bottleneck_share=bn_counts.get(i, 0) / n,
                 predicted_wait=predicted[i] if predicted else None,
+                oee=estimate(r.stations[i].oee for r in reps),
                 **{
                     k: estimate(p[k] for p in per)
                     for k in (
@@ -255,6 +263,11 @@ def summarise(line: Line, reps: list[ReplicationResult], *, trace_points: int = 
                         "avg_time_in_station",
                         "sole_bottleneck",
                         "shifting_bottleneck",
+                        "down",
+                        "off_shift",
+                        "availability",
+                        "performance",
+                        "quality",
                         "throughput_per_hour",
                     )
                 },
@@ -274,6 +287,9 @@ def summarise(line: Line, reps: list[ReplicationResult], *, trace_points: int = 
         avg_wip=estimate(r.avg_wip for r in reps),
         avg_cycle_time=estimate(r.avg_cycle_time for r in reps),
         loss_probability=estimate(r.loss_probability for r in reps),
+        scrap_rate=estimate(
+            r.scrapped / (r.scrapped + r.departed) if r.scrapped + r.departed else 0.0 for r in reps
+        ),
         bottleneck=None if nothing_done else line.stations[bn_index].id,
         bottleneck_share=0.0 if nothing_done else bn_n / n,
         stations=stations,
