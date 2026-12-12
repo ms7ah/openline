@@ -30,7 +30,7 @@ from .engine import ReplicationResult, simulate_once
 from .model import ArrivalSource, ConwipSource, Line
 from .stats import Estimate, Summary, estimate, summarise
 
-MAX_VISITS = int(os.environ.get("OPENLINE_MAX_VISITS", "1500000"))
+MAX_VISITS = int(os.environ.get("OPENLINE_MAX_VISITS", "1000000"))
 TIME_BUDGET_S = float(os.environ.get("OPENLINE_TIME_BUDGET_S", "20"))
 MAX_SCENARIOS = 4
 MAX_CONWIP = 5_000
@@ -99,7 +99,7 @@ def _check_size(line: Line) -> float:
         raise RunTooLarge(
             f"This run is too large for the web version: about {visits:,.0f} station visits, "
             f"limit {MAX_VISITS:,}. To fit, {hint}. Larger runs work in the command-line "
-            "version (pip install openline).",
+            "version (see the README).",
             visits,
         )
     return visits
@@ -130,7 +130,7 @@ def _run_reps(line: Line, clock: _Clock, trace: bool) -> list[ReplicationResult]
         raise RunTooLarge(
             f"The run did not finish within the {TIME_BUDGET_S:.0f} s limit of the web version "
             f"({done} of {line.run.replications} replications done). Use fewer replications or "
-            "a shorter horizon, or run it with the command-line version."
+            "a shorter horizon, or run it with the command-line version (see the README)."
         ) from None
     return reps
 

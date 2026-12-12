@@ -95,7 +95,7 @@ Interactive docs live at `/api/docs`.
 
 Runs are capped so a request never ends in a silent timeout. Before running, the work is
 estimated from the line's own rates (jobs per replication x stations x replications) and a run
-over 1.5 million station visits is refused with HTTP 413 and a suggested horizon or replication
+over 1 million station visits is refused with HTTP 413 and a suggested horizon or replication
 count. During the run a clock stops anything that passes 20 s. Invalid lines get HTTP 422 with
 the field and the reason, for example `stations.1.process_time.mean: Input should be greater
 than 0`.
