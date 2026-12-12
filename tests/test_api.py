@@ -68,8 +68,9 @@ def test_invalid_line_has_readable_errors():
     r = client.post("/api/simulate", json=body)
     assert r.status_code == 422
     j = r.json()
-    assert j["error"] == "invalid_line"
-    assert j["errors"][0]["field"].startswith("stations.1.process_time")
+    assert j["error"] == "invalid_input"
+    assert j["errors"][0]["field"] == "stations.1.process_time.mean"
+    assert j["message"].startswith("stations.1.process_time.mean: ")
     r = client.post(
         "/api/simulate", content=b"{not json", headers={"content-type": "application/json"}
     )
@@ -97,7 +98,7 @@ def test_unstable_open_line_counts_arrivals():
 
 
 def test_time_budget_stops_run(monkeypatch):
-    monkeypatch.setattr(api, "TIME_BUDGET_S", 0.0)
+    monkeypatch.setattr(api, "CPU_BUDGET_S", -1.0)
     r = client.post("/api/simulate", json=small(example("four_station")))
     assert r.status_code == 413
     assert "did not finish" in r.json()["message"]
@@ -159,7 +160,7 @@ def test_compare_total_budget():
     sc = [{"name": str(i), "line": base} for i in range(4)]
     r = client.post("/api/compare", json={"scenarios": sc})
     assert r.status_code == 413, r.text
-    assert r.json()["message"].startswith("Together")
+    assert r.json()["message"].startswith("Scenario '0' (limit shared by 4 scenarios)")
 
 
 def test_example_get_endpoint_matches_post():
@@ -174,3 +175,133 @@ def test_example_get_endpoint_matches_post():
     # warm-up longer than the horizon is a validation error, not a crash
     r = client.get("/api/examples/four_station/simulate?horizon=100")
     assert r.status_code == 422, r.text
+
+
+# --- reviewer repros: runs that used to dodge the budget ----------------------
+
+ON_OFF = {"periods": [{"minutes": 1}, {"minutes": 1, "working": False}]}
+
+
+def test_calendar_cycles_capped():
+    line = {
+        "source": {"type": "arrivals", "interarrival": {"type": "deterministic", "value": 1e9}},
+        "stations": [{"id": "a", "process_time": {"type": "deterministic", "value": 1}}],
+        "calendar": ON_OFF,
+        "run": {"horizon": 1e8, "replications": 1},
+    }
+    r = client.post("/api/simulate", json=line)
+    assert r.status_code == 413 and "calendar" in r.json()["message"]
+
+
+def test_shift_changes_count_toward_budget():
+    line = {
+        "stations": [
+            {"id": f"s{i}", "process_time": {"type": "deterministic", "value": 1e6}, "machines": 10}
+            for i in range(50)
+        ],
+        "calendar": ON_OFF,
+        "run": {"horizon": 20000, "warmup": 0, "replications": 1},
+    }
+    r = client.post("/api/simulate", json=line)
+    assert r.status_code == 413
+
+
+def test_total_machines_capped():
+    line = {
+        "stations": [
+            {"id": f"s{i}", "process_time": {"type": "exponential", "mean": 1}, "machines": 50}
+            for i in range(50)
+        ],
+        "run": {"horizon": 1, "warmup": 0, "replications": 1},
+    }
+    r = client.post("/api/simulate", json=line)
+    assert r.status_code == 413 and "machines" in r.json()["message"]
+
+
+def test_fast_first_station_counted():
+    line = {
+        "stations": [
+            {"id": "a", "process_time": {"type": "deterministic", "value": 0.0001}},
+            {"id": "b", "process_time": {"type": "deterministic", "value": 1e6}},
+        ],
+        "run": {"horizon": 1e6, "warmup": 0, "replications": 1},
+    }
+    r = client.post("/api/simulate", json=line)
+    assert r.status_code == 413 and "too large" in r.json()["message"]
+
+
+def test_wip_cap_stops_pile_up(monkeypatch):
+    monkeypatch.setattr(api, "MAX_WIP", 500)
+    line = {
+        "source": {"type": "arrivals", "interarrival": {"type": "exponential", "mean": 1}},
+        "stations": [{"id": "a", "process_time": {"type": "exponential", "mean": 2}}],
+        "run": {"horizon": 20000, "warmup": 0, "replications": 2},
+    }
+    r = client.post("/api/simulate", json=line)
+    assert r.status_code == 413 and "piled up" in r.json()["message"]
+
+
+def test_guarded_run_matches_unguarded():
+    from openline.engine import Limits, simulate_once
+
+    line = Line.model_validate(example("shifts_breakdowns_scrap"))
+    a = simulate_once(line, 3)
+    b = simulate_once(line, 3, limits=Limits(cpu_deadline=1e12, max_wip=10**9, every=7))
+    assert a == b
+
+
+@pytest.mark.parametrize("literal", ["Infinity", "NaN", "-Infinity"])
+def test_non_finite_numbers_rejected(literal):
+    body = json.dumps(small(example("four_station")))
+    bad = body.replace('"mean": 4.0', f'"mean": {literal}', 1)
+    assert bad != body
+    r = client.post("/api/simulate", content=bad, headers={"content-type": "application/json"})
+    assert r.status_code == 422, r.text
+    assert r.json()["errors"][0]["field"] == "stations.0.process_time.mean"
+
+
+def test_uniform_infinite_high_rejected():
+    body = json.dumps(small(example("four_station")))
+    body = body.replace(
+        '{"type": "exponential", "mean": 4.0}', '{"type": "uniform", "low": 1, "high": Infinity}'
+    )
+    r = client.post("/api/simulate", content=body, headers={"content-type": "application/json"})
+    assert r.status_code == 422, r.text
+
+
+def test_error_formats():
+    r = client.post(
+        "/api/simulate", content=b'{"a": ', headers={"content-type": "application/json"}
+    )
+    assert r.status_code == 422
+    assert r.json()["errors"][0]["field"] == "body"
+    assert "not valid JSON" in r.json()["message"]
+    assert client.get("/api/nope").json()["error"] == "not_found"
+    assert client.post("/api/health").json()["error"] == "method_not_allowed"
+    body = small(example("four_station"))
+    body["stations"][1]["id"] = "cut"
+    m = client.post("/api/simulate", json=body).json()["message"]
+    assert not m.startswith("Value error") and "unique" in m
+    body = small(example("four_station"))
+    body["source"] = {"type": "arrivals", "interarrival": {"type": "exponential", "mean": -1}}
+    r = client.post("/api/simulate", json=body).json()
+    assert r["errors"][0]["field"] == "source.interarrival.mean"
+
+
+def test_hint_never_suggests_horizon_below_warmup():
+    body = example("four_station")
+    body["run"].update(warmup=9000, replications=1000)
+    m = client.post("/api/simulate", json=body).json()["message"]
+    assert "horizon of at most" not in m
+    assert "replications" in m
+
+
+def test_compare_notes_when_ids_differ():
+    base = small(example("four_station"), reps=3)
+    renamed = json.loads(json.dumps(base))
+    renamed["stations"][1]["id"] = "WELD"
+    r = client.post(
+        "/api/compare",
+        json={"scenarios": [{"name": "a", "line": base}, {"name": "b", "line": renamed}]},
+    ).json()
+    assert r["scenarios"][1]["notes"] and "'WELD'" in r["scenarios"][1]["notes"][0]

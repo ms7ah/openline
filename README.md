@@ -100,16 +100,23 @@ Interactive docs live at `/api/docs`.
 | Endpoint | What it does |
 |---|---|
 | `GET /api/examples` | Three example lines: a four-station line, the same line with a shift calendar, breakdowns and scrap, and the Factory Physics Penny Fab under CONWIP |
-| `GET /api/examples/{id}/simulate` | Run an example from the address bar; `?horizon=`, `?replications=` and `?seed=` override its run settings |
+| `GET /api/examples/{id}/simulate` | Run an example from the address bar; `?horizon=`, `?warmup=`, `?replications=` and `?seed=` override its run settings |
 | `POST /api/simulate` | Line JSON in, the full result out (same numbers as `openline run --json` for the same seed). `?trace_points=200` adds a WIP-over-time trace |
-| `POST /api/compare` | 2 to 4 scenarios with the same run settings. Every scenario sees the same random numbers, so the reported differences (throughput, WIP, cycle time vs the first scenario) are paired, with 95% intervals and a significance flag |
+| `POST /api/compare` | 2 to 4 scenarios with the same run settings, run with common random numbers, so the reported differences (throughput, WIP, cycle time vs the first scenario) are paired, with 95% intervals and a significance flag |
 
 Runs are capped so a request never ends in a silent timeout. Before running, the work is
-estimated from the line's own rates (jobs per replication x stations x replications) and a run
-over 1 million station visits is refused with HTTP 413 and a suggested horizon or replication
-count. During the run a clock stops anything that passes 20 s. Invalid lines get HTTP 422 with
-the field and the reason, for example `stations.1.process_time.mean: Input should be greater
-than 0`.
+estimated from the line's own rates (jobs each station can start, arrivals, breakdowns, shift
+changes) and a run over 600,000 station visits is refused with HTTP 413 and a run that fits.
+There are also caps on total machines (500), CONWIP level and shift cycles. While running, the
+engine checks every 1,024 events and stops a run that has used 15 s of CPU or has more than
+100,000 jobs piled up. Invalid lines get HTTP 422 with the field and the reason, for example
+`stations.1.process_time.mean: Input should be greater than 0`. Every error is JSON:
+`{"error": ..., "message": ...}`.
+
+In `/api/compare`, random numbers are drawn per station id, so keep ids the same across
+scenarios: a scenario that renames or adds stations gets a note saying the comparison is noisier.
+The CLI's `--json` output includes a 200-point WIP trace; ask the API for the same with
+`?trace_points=200`.
 
 Run it locally:
 

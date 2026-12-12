@@ -16,7 +16,7 @@ from .distributions import Distribution
 
 
 class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
 # --- Release policies -------------------------------------------------------
@@ -151,18 +151,22 @@ class Calendar(_Strict):
 
     def open_minutes(self, t0: float, t1: float) -> float:
         """Working minutes inside [t0, t1]."""
-        total = 0.0
+        if t1 <= t0:
+            return 0.0
+        return self._open_before(t1) - self._open_before(t0)
+
+    def _open_before(self, t: float) -> float:
+        """Working minutes in [0, t]: whole cycles in closed form, then the rest."""
         cyc = self.cycle
-        k = int(t0 // cyc)
-        t = k * cyc
-        while t < t1:
-            for p in self.periods:
-                a, b = t, t + p.minutes
-                if p.working:
-                    total += max(0.0, min(b, t1) - max(a, t0))
-                t = b
-                if t >= t1:
-                    break
+        k, rest = divmod(t, cyc)
+        total = k * sum(p.minutes for p in self.periods if p.working)
+        a = 0.0
+        for p in self.periods:
+            if a >= rest:
+                break
+            if p.working:
+                total += min(p.minutes, rest - a)
+            a += p.minutes
         return total
 
 
