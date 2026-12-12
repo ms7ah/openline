@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/api.ts","./src/format.ts","./src/line.test.ts","./src/line.ts","./src/main.tsx","./src/palette.ts","./src/selection.ts","./src/types.ts","./src/components/Canvas.tsx","./src/components/Inspector.tsx","./src/components/Results.tsx","./src/components/charts.tsx","./src/components/fields.tsx","./vite.config.ts"],"version":"5.9.3"}

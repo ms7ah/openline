@@ -1,0 +1,140 @@
+import { est, num, pct } from "../format";
+import type { Line, SimulateResponse, StationSummary } from "../types";
+import { UtilisationBars, WipChart } from "./charts";
+
+function Tile(p: { label: string; value: string; unit?: string; ci?: string; accent?: boolean; foot?: string }) {
+  return (
+    <div className={`tile${p.accent ? " is-accent" : ""}`}>
+      <div className="tile-label">{p.label}</div>
+      <div className="tile-value">
+        <span className="dot">{p.value}</span>
+        {p.unit && <span className="tile-unit">{p.unit}</span>}
+      </div>
+      {p.ci && <div className="tile-ci">{p.ci}</div>}
+      {p.foot && <div className="tile-foot">{p.foot}</div>}
+    </div>
+  );
+}
+
+function ci(e: { half_width: number | null }, digits = 2, unit = ""): string | undefined {
+  return e.half_width === null ? undefined : `± ${num(e.half_width, digits)}${unit} (95% CI)`;
+}
+
+export function Results({ res, line, stale }: { res: SimulateResponse; line: Line; stale: boolean }) {
+  const s = res.summary;
+  const bn = s.stations.find((x) => x.id === s.bottleneck);
+  const hasCal = !!line.calendar;
+  const hasLoss = (s.loss_probability.mean ?? 0) > 0;
+  const hasScrap = (s.scrap_rate.mean ?? 0) > 0;
+  return (
+    <section className={`results${stale ? " is-stale" : ""}`} aria-label="Results">
+      <header className="results-head">
+        <h2>Results</h2>
+        <span className="meta">
+          {s.replications} replication{s.replications === 1 ? "" : "s"} · {num(s.window_minutes / 60, 0)} h each after
+          warm-up · {res.elapsed_s.toFixed(1)} s
+        </span>
+        {stale && <span className="stale-tag">Line changed since this run</span>}
+      </header>
+
+      {s.warnings.length > 0 && (
+        <div className="warnings" role="alert">
+          {s.warnings.map((w, i) => (
+            <p key={i}>
+              <span className="warn-icon" aria-hidden>
+                ▲
+              </span>{" "}
+              {w}
+            </p>
+          ))}
+        </div>
+      )}
+
+      <div className="tiles">
+        <Tile label="Throughput" value={num(s.throughput_per_hour.mean)} unit="/ h" ci={ci(s.throughput_per_hour)} />
+        <Tile label="Cycle time" value={num(s.avg_cycle_time.mean, 1)} unit="min" ci={ci(s.avg_cycle_time, 1)} />
+        <Tile label="WIP" value={num(s.avg_wip.mean, 1)} unit="jobs" ci={ci(s.avg_wip, 1)} />
+        <Tile
+          label="Bottleneck"
+          value={bn ? bn.name : "none"}
+          accent={!!bn}
+          foot={
+            bn
+              ? `Limits the line alone ${pct(bn.sole_bottleneck.mean, 0)} of the time, shares it ${pct(bn.shifting_bottleneck.mean, 0)}`
+              : "No job finished in the window"
+          }
+        />
+        {hasScrap && <Tile label="Scrap" value={pct(s.scrap_rate.mean)} ci={ci(s.scrap_rate, 3)} />}
+        {hasLoss && <Tile label="Lost arrivals" value={pct(s.loss_probability.mean)} ci={ci(s.loss_probability, 3)} />}
+      </div>
+      {hasCal && <p className="note">Throughput is per hour of the whole horizon, including off-shift time.</p>}
+
+      <div className="grid-2">
+        <div className="card">
+          <h3>Where the time goes</h3>
+          <UtilisationBars stations={s.stations} bottleneck={s.bottleneck} />
+        </div>
+        <div className="card">
+          <h3>Jobs in the line</h3>
+          {s.wip_trace && s.wip_trace.length > 1 ? (
+            <WipChart trace={s.wip_trace} warmup={line.run?.warmup ?? 480} horizon={line.run?.horizon ?? 9600} />
+          ) : (
+            <p className="note">No trace.</p>
+          )}
+          <p className="note">First replication. A line that keeps climbing is not keeping up.</p>
+        </div>
+      </div>
+
+      <div className="card">
+        <h3>Stations</h3>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Station</th>
+                <th title="Capacity after breakdowns, per working hour">Cap / h</th>
+                <th>Busy</th>
+                <th>Blocked</th>
+                <th>Starved</th>
+                <th>Queue</th>
+                <th>Wait (min)</th>
+                <th title="Share of time this station alone limited the line / shared it">Bottleneck</th>
+                <th title="Availability">A</th>
+                <th title="Performance: busy / operating time">P</th>
+                <th title="Quality: good / processed">Q</th>
+                <th>OEE</th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.stations.map((r: StationSummary) => (
+                <tr key={r.id} className={r.id === s.bottleneck ? "is-bn" : ""}>
+                  <th scope="row">
+                    {r.id === s.bottleneck && <span className="bn-dot" aria-label="bottleneck" />}
+                    {r.name}
+                  </th>
+                  <td>{num(r.capacity_per_hour, 1)}</td>
+                  <td>{pct(r.utilisation.mean)}</td>
+                  <td>{pct(r.blocked.mean)}</td>
+                  <td>{pct(r.starved.mean)}</td>
+                  <td>{num(r.avg_queue.mean)}</td>
+                  <td>{num(r.avg_wait.mean, 1)}</td>
+                  <td>
+                    {pct(r.sole_bottleneck.mean, 0)} / {pct(r.shifting_bottleneck.mean, 0)}
+                  </td>
+                  <td>{pct(r.availability.mean)}</td>
+                  <td>{pct(r.performance.mean)}</td>
+                  <td>{pct(r.quality.mean)}</td>
+                  <td className="oee">{est(r.oee, 1, true)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="note">
+          Means over replications; OEE shows its 95% interval. Bottleneck: share of time the station alone limited the
+          line / shared that role during a hand-over (Roser's active-period method).
+        </p>
+      </div>
+    </section>
+  );
+}

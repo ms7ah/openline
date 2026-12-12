@@ -25,3 +25,7 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
+
+# Vercel: build the web UI into public/, which the CDN serves at /
+[tool.vercel.scripts]
+build = "cd web && npm ci --no-audit --no-fund && npm run build"
