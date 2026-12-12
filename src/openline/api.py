@@ -447,20 +447,33 @@ def compare(
     trace_points: Annotated[int, Query(ge=0, le=MAX_TRACE_POINTS)] = 0,
 ) -> Response:
     # each scenario must fit a single run, and all of them the comparison budget
-    visits = [_fits(s.line, MAX_VISITS, who=f"Scenario '{s.name}'") for s in req.scenarios]
+    visits = [_fits(s.line, math.inf, who=f"Scenario '{s.name}'") for s in req.scenarios]
     total = sum(visits)
-    if total > COMPARE_MAX_VISITS:
+    biggest = max(range(len(visits)), key=visits.__getitem__)
+    if visits[biggest] > MAX_VISITS or total > COMPARE_MAX_VISITS:
         reps = req.scenarios[0].line.run.replications
-        reps_ok = int(COMPARE_MAX_VISITS // (total / reps))
+        # one replication count that fits every scenario and the total (they share it)
+        reps_ok = int(
+            min(MAX_VISITS / (visits[biggest] / reps), COMPARE_MAX_VISITS / (total / reps))
+        )
+        if visits[biggest] > MAX_VISITS:
+            what = (
+                f"Scenario '{req.scenarios[biggest].name}' needs about {visits[biggest]:,.0f} "
+                f"station visits, limit {MAX_VISITS:,.0f} per scenario"
+            )
+        else:
+            what = (
+                f"These {len(req.scenarios)} scenarios need about {total:,.0f} station visits "
+                f"together, limit {COMPARE_MAX_VISITS:,.0f}"
+            )
         fix = (
             f"use at most {reps_ok} replications (Run settings)"
             if reps_ok >= 2
-            else "use fewer scenarios, fewer replications or a shorter horizon"
+            else "use fewer scenarios, a shorter horizon or a simpler line"
         )
         raise RunTooLarge(
-            f"These {len(req.scenarios)} scenarios are too large to compare in the web version: "
-            f"about {total:,.0f} station visits together, limit {COMPARE_MAX_VISITS:,.0f}. "
-            f"To fit, {fix}."
+            f"{what}. To fit, {fix}. Larger "
+            "comparisons work in the command-line version (see the README)."
         )
     t0 = time.perf_counter()
     limits = _limits(time.thread_time(), t0, COMPARE_CPU_BUDGET_S)

@@ -118,10 +118,10 @@ button.run:disabled { opacity: 0.85; }
 .node.station.is-bottleneck { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 24px rgba(255, 59, 48, 0.25); }
 .node.station.is-bottleneck.is-selected { box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--bg), 0 0 0 5px var(--text); }
 .node-head { display: flex; align-items: baseline; gap: 8px; }
-.node-id { color: var(--text-3); font-size: 11px; }
+.node-id { color: var(--text-3); font-size: 12px; }
 .node-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .node-machines { color: var(--text-2); }
-.node-sub { color: var(--text-2); margin-top: 4px; font-size: 12px; }
+.node-sub { color: var(--text-2); margin-top: 4px; font-size: 13px; }
 .node-flags { display: flex; gap: 8px; color: var(--warn); font-size: 11px; margin-top: 4px; min-height: 0; }
 .node-flags:empty { display: none; }
 .node-kicker { text-transform: uppercase; letter-spacing: 0.14em; font-size: 10px; color: var(--text-3); }
@@ -134,10 +134,10 @@ button.run:disabled { opacity: 0.85; }
 .tag-bottleneck { background: var(--accent); color: #000; font-weight: 700; }
 .mini-bar { display: flex; gap: 1px; height: 6px; margin-top: 10px; border-radius: 3px; overflow: hidden; background: var(--line); }
 .mini-bar span { display: block; height: 100%; }
-.node-stats { display: flex; justify-content: space-between; color: var(--text-2); font-size: 11px; margin-top: 6px; }
+.node-stats { display: flex; justify-content: space-between; color: var(--text-2); font-size: 12px; margin-top: 6px; }
 
 .buffer-chip {
-  z-index: 1001; font-size: 10px; white-space: nowrap; min-width: max-content;
+  z-index: 1001; font-size: 12px; white-space: nowrap; min-width: max-content;
   position: absolute; pointer-events: all; padding: 2px 6px; border-radius: 6px;
   background: var(--bg); border: 1px solid var(--line-2); display: inline-flex; gap: 6px; align-items: baseline;
 }
@@ -194,7 +194,7 @@ kbd { border: 1px solid var(--line-2); border-radius: 6px; padding: 1px 6px; fon
 .warnings { border: 1px solid var(--warn); border-radius: 10px; padding: 4px 14px; background: #1d170a; }
 .warnings p { margin: 8px 0; line-height: 1.5; }
 .warn-icon { color: var(--warn); }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
 .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
 .tile.is-accent { border-color: var(--accent); }
 .tile-label { text-transform: uppercase; letter-spacing: 0.14em; font-size: 10px; color: var(--text-3); }
@@ -302,3 +302,16 @@ tbody th, thead th:first-child { position: sticky; left: 0; background: var(--su
 .whatifs-label { color: var(--text-3); font-size: 10px; text-transform: uppercase; letter-spacing: 0.14em; }
 .whatifs button { padding: 3px 10px; font-size: 11px; }
 .shared-note { border-left: 2px solid var(--line-2); padding-left: 8px; }
+
+/* intro (M7) */
+.intro { position: relative; display: flex; padding: 10px 48px 10px 20px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.intro ol { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; counter-reset: step; }
+.intro li { counter-increment: step; color: var(--text-2); font-size: 12px; line-height: 1.5; padding-left: 26px; position: relative; }
+.intro li::before { content: counter(step, decimal-leading-zero); position: absolute; left: 0; top: 0; font-family: var(--dot); font-weight: 700; color: var(--accent); }
+.intro b { color: var(--text); font-weight: 700; }
+.intro .close { position: absolute; right: 10px; top: 8px; border: none; background: none; font-size: 16px; padding: 2px 8px; color: var(--text-2); }
+@media (max-width: 900px) { .intro ol { grid-template-columns: 1fr; gap: 8px; } }
+
+.compare-table thead th:not(:first-child) { text-align: right; }
+.compare-table .col-pick { align-items: flex-end; text-align: right; margin-left: auto; }
+@media (max-width: 600px) { .topbar { position: static; } }

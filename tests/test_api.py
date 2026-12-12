@@ -166,8 +166,25 @@ def test_compare_total_budget():
     r = client.post("/api/compare", json={"scenarios": sc})
     assert r.status_code == 413, r.text
     msg = r.json()["message"]
-    assert msg.startswith("These 4 scenarios are too large to compare"), msg
+    assert msg.startswith("These 4 scenarios need about"), msg
     assert "use at most 22 replications" in msg, msg
+
+
+def test_compare_hint_fits_every_scenario():
+    base = example("four_station")
+    big = json.loads(json.dumps(base))
+    big["stations"][1]["machines"] = 2  # +1 welder: more visits per replication
+    for line in (base, big):
+        line["run"]["replications"] = 72
+    body = {"scenarios": [{"name": "a", "line": base}, {"name": "b", "line": big}]}
+    r = client.post("/api/compare", json=body)
+    assert r.status_code == 413, r.text
+    msg = r.json()["message"]
+    assert "Scenario 'b' needs about" in msg, msg
+    n = int(msg.split("use at most ")[1].split(" ")[0])
+    for line in (base, big):
+        line["run"]["replications"] = n
+    assert client.post("/api/compare", json=body).status_code == 200
 
 
 def test_example_get_endpoint_matches_post():

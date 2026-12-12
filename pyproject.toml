@@ -5,14 +5,22 @@ build-backend = "hatchling.build"
 [project]
 name = "openline"
 version = "0.1.0"
-description = "Discrete-event simulation of production lines: throughput, bottleneck, WIP, utilisation."
+description = "Discrete-event simulation of production lines: throughput, bottleneck, WIP, OEE and what-if scenarios, in the browser or from the command line."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Mu'men Abu Hejla" }]
 requires-python = ">=3.12"
 dependencies = ["simpy>=4.1,<5", "pydantic>=2.11,<3", "numpy>=1.26", "fastapi>=0.168"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6", "httpx>=0.27"]
 report = ["matplotlib>=3.8"]
+
+[project.urls]
+Homepage = "https://openline-six.vercel.app"
+Repository = "https://github.com/ms7ah/openline"
+Validation = "https://github.com/ms7ah/openline/blob/main/VALIDATION.md"
 
 [project.scripts]
 openline = "openline.cli:main"
