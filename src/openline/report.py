@@ -332,6 +332,7 @@ def render_markdown(rows: list[Check], profile: str, cov: dict, chart_dir: str) 
         "V4": "Jackson tandem network",
         "V5": "Little's law",
         "V6": "Factory Physics (CONWIP, Penny Fab)",
+        "V7": "Breakdowns, shifts, scrap, OEE",
         "V8": "Finite buffer, blocking",
         "V9": "Reproducibility",
         "V10": "Conservation of jobs",
@@ -377,8 +378,6 @@ def render_markdown(rows: list[Check], profile: str, cov: dict, chart_dir: str) 
             f"| {gid} {titles.get(gid, '')} | {len(rs)} | {sum(r.passed(profile) for r in rs)} |"
         )
     out += [
-        "",
-        "V7 (breakdowns: availability = MTBF / (MTBF + MTTR)) arrives with breakdowns in M3.",
         "",
         "## Are the confidence intervals honest?",
         "",

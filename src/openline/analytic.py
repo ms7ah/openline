@@ -197,15 +197,18 @@ def kingman_line(line) -> list[float] | None:
     """Kingman/VUT queue-time prediction for every station of an open line.
 
     Uses the linking equation to pass variability down the line. Only defined
-    for an arrival source, unlimited buffers (no blocking) and every station
-    below 100% utilisation; returns None otherwise. Exact for M/M/1, an
+    for an arrival source, unlimited buffers (no blocking), no breakdowns,
+    scrap or shift calendar, and every station below 100% utilisation;
+    returns None otherwise. Exact for M/M/1, an
     approximation elsewhere, so it is shown next to the simulation, not in
     place of it.
     """
     from .model import ArrivalSource  # local import: model imports nothing from here
 
     src = line.source
-    if not isinstance(src, ArrivalSource) or any(s.buffer is not None for s in line.stations):
+    if not isinstance(src, ArrivalSource) or line.calendar is not None:
+        return None
+    if any(s.buffer is not None or s.failures or s.scrap for s in line.stations):
         return None
     ta = src.interarrival.mean
     if ta <= 0:

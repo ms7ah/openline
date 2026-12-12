@@ -49,6 +49,123 @@ class ConwipSource(_Strict):
 Source = Annotated[ArrivalSource | SaturatedSource | ConwipSource, Field(discriminator="type")]
 
 
+# --- Breakdowns and shifts ---------------------------------------------------
+
+
+class Failures(_Strict):
+    """Machine breakdowns, counted in operating time: the clock to the next
+    failure only runs while the machine is processing (an idle machine does
+    not wear). Repair time runs on the wall clock.
+
+    Give either ``mtbf`` and ``mttr`` (exponential, the common case) or full
+    ``ttf`` / ``ttr`` distributions.
+    """
+
+    ttf: Distribution = Field(description="operating time to failure (min)")
+    ttr: Distribution = Field(description="time to repair (min)")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _shorthand(cls, data):
+        if isinstance(data, dict) and ("mtbf" in data or "mttr" in data):
+            data = dict(data)
+            mtbf, mttr = data.pop("mtbf", None), data.pop("mttr", None)
+            if mtbf is None or mttr is None:
+                raise ValueError("give both mtbf and mttr")
+            data.setdefault("ttf", {"type": "exponential", "mean": mtbf})
+            data.setdefault("ttr", {"type": "exponential", "mean": mttr})
+        return data
+
+    @model_validator(mode="after")
+    def _positive(self) -> Failures:
+        if self.ttf.mean < 0.01:
+            raise ValueError("time to failure must have a mean of at least 0.01 min")
+        return self
+
+    @property
+    def availability(self) -> float:
+        """Long-run share of operating-plus-repair time spent operating."""
+        return self.ttf.mean / (self.ttf.mean + self.ttr.mean)
+
+
+class Period(_Strict):
+    minutes: float = Field(ge=1, description="length in minutes (at least 1)")
+    working: bool = True
+    label: str | None = None
+
+
+class Calendar(_Strict):
+    """A repeating pattern of working and non-working periods, starting at t = 0.
+
+    Example, one 8-hour shift with a 30-minute break, then 16 hours off:
+    ``[{"minutes": 240}, {"minutes": 30, "working": false, "label": "break"},
+    {"minutes": 210}, {"minutes": 960, "working": false}]``.
+    Off-shift, machines stop: work in progress pauses and resumes next shift.
+    """
+
+    periods: list[Period] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _some_work(self) -> Calendar:
+        if not any(p.working for p in self.periods):
+            raise ValueError("the calendar needs at least one working period")
+        return self
+
+    @property
+    def cycle(self) -> float:
+        return sum(p.minutes for p in self.periods)
+
+    @property
+    def working_share(self) -> float:
+        return sum(p.minutes for p in self.periods if p.working) / self.cycle
+
+    def _locate(self, t: float) -> tuple[int, float]:
+        """(period index, period end) for time t; periods are [start, end)."""
+        cyc = self.cycle
+        base = (t // cyc) * cyc
+        start = base
+        for k, p in enumerate(self.periods):
+            end = start + p.minutes
+            if t < end - 1e-9:
+                return k, end
+            start = end
+        return 0, base + cyc + self.periods[0].minutes
+
+    def is_open(self, t: float) -> bool:
+        return self.periods[self._locate(t)[0]].working
+
+    def period_end(self, t: float) -> float:
+        return self._locate(t)[1]
+
+    def next_open(self, t: float) -> float:
+        """Start of the next working period at or after t."""
+        k, end = self._locate(t)
+        if self.periods[k].working:
+            return t
+        n = len(self.periods)
+        while True:
+            k = (k + 1) % n
+            if self.periods[k].working:
+                return end
+            end += self.periods[k].minutes
+
+    def open_minutes(self, t0: float, t1: float) -> float:
+        """Working minutes inside [t0, t1]."""
+        total = 0.0
+        cyc = self.cycle
+        k = int(t0 // cyc)
+        t = k * cyc
+        while t < t1:
+            for p in self.periods:
+                a, b = t, t + p.minutes
+                if p.working:
+                    total += max(0.0, min(b, t1) - max(a, t0))
+                t = b
+                if t >= t1:
+                    break
+        return total
+
+
 # --- Stations ---------------------------------------------------------------
 
 
@@ -63,6 +180,8 @@ class Station(_Strict):
         description="Capacity of the input buffer in front of this station, "
         "not counting jobs on its machines. None means unlimited.",
     )
+    failures: Failures | None = None
+    scrap: float = Field(default=0.0, ge=0, lt=1, description="share of jobs scrapped here")
 
     @property
     def label(self) -> str:
@@ -91,6 +210,7 @@ class Line(_Strict):
     name: str = "Untitled line"
     source: Source = Field(default_factory=SaturatedSource)
     stations: list[Station] = Field(min_length=1, max_length=50)
+    calendar: Calendar | None = None
     run: RunSettings = Field(default_factory=RunSettings)
 
     @model_validator(mode="after")
@@ -122,27 +242,41 @@ class Line(_Strict):
             )
         if isinstance(src, ConwipSource):
             return out  # WIP is capped: the line is always stable
+        # Everything per hour of clock time: arrivals keep coming off-shift,
+        # stations only work during the calendar's working share.
+        share = self.calendar.working_share if self.calendar else 1.0
+        caps = [c * share for c in caps]
         if isinstance(src, ArrivalSource):
             inflow = 60 / src.interarrival.mean if src.interarrival.mean > 0 else math.inf
             first = 0
         else:
-            inflow = caps[0]
+            inflow = caps[0] * (1 - self.stations[0].scrap)
             first = 1
         for j in range(first, len(self.stations)):
             s = self.stations[j]
             if s.buffer is None and inflow >= caps[j] * (1 - 1e-9):
+                why = (
+                    " (after breakdowns and off-shift time)"
+                    if (s.failures or self.calendar)
+                    else ""
+                )
                 out.append(
                     f"Station '{s.id}' is unstable: work arrives at {inflow:.2f}/h but it can only "
-                    f"process {caps[j]:.2f}/h and its buffer is unlimited, so WIP and cycle time "
-                    "grow for as long as the run lasts. Add capacity, slow the source, or give "
-                    "it a finite buffer."
+                    f"process {caps[j]:.2f}/h{why} and its buffer is unlimited, so WIP and cycle "
+                    "time grow for as long as the run lasts. Add capacity, slow the source, or "
+                    "give it a finite buffer."
                 )
-            inflow = min(inflow, caps[j])
+            inflow = min(inflow, caps[j]) * (1 - s.scrap)
         return out
 
     def capacity_per_hour(self) -> list[float]:
-        """Deterministic capacity of each station: machines / mean process time."""
-        return [
-            (s.machines / s.process_time.mean) * 60 if s.process_time.mean > 0 else math.inf
-            for s in self.stations
-        ]
+        """Long-run capacity of each station per hour of working time, after
+        breakdowns: machines x availability / mean process time. Scrap is not
+        deducted: a scrapped job still used the station."""
+        out = []
+        for s in self.stations:
+            a = s.failures.availability if s.failures else 1.0
+            out.append(
+                s.machines * a / s.process_time.mean * 60 if s.process_time.mean > 0 else math.inf
+            )
+        return out

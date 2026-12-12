@@ -161,7 +161,7 @@ def test_nothing_completed_is_reported_not_guessed():
     s, _ = run(line)
     assert s.bottleneck is None
     assert any("No job left the line" in w for w in s.warnings)
-    assert "none (no job completed)" in render(s)
+    assert "Bottleneck   none" in render(s)
 
 
 def test_short_run_at_high_utilisation_warns():

@@ -15,7 +15,7 @@ def rows():
 
 
 def test_every_spec_check_is_present(rows):
-    assert {r.id for r in rows} == {"V1", "V2", "V3", "V4", "V5", "V6", "V8", "V9", "V10"}
+    assert {r.id for r in rows} == {"V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10"}
 
 
 def test_all_checks_pass(rows):

@@ -2,9 +2,9 @@
 
 OpenLine 0.1.0, generated 2026-12-12 (Python 3.13.18, profile `full`). Regenerate with `openline validate`.
 
-**57 of 57 checks pass.** The engine is compared with exact results from queueing theory and Factory Physics. Deterministic checks must match exactly. A stochastic check passes when the mean is within 2% of the exact value and the exact value lies inside the simulation's confidence interval, widened by a Bonferroni correction for 36 simultaneous checks (x1.63 the 95% half-width), so that a correct engine fails no check with 95% probability.
+**66 of 66 checks pass.** The engine is compared with exact results from queueing theory and Factory Physics. Deterministic checks must match exactly. A stochastic check passes when the mean is within 2% of the exact value and the exact value lies inside the simulation's confidence interval, widened by a Bonferroni correction for 42 simultaneous checks (x1.65 the 95% half-width), so that a correct engine fails no check with 95% probability.
 
-As a calibration check, **36 of 36** exact values fall inside the plain 95% intervals. For honest intervals that count should be about 34 (binomial 95% range 31 to 36).
+As a calibration check, **42 of 42** exact values fall inside the plain 95% intervals. For honest intervals that count should be about 40 (binomial 95% range 37 to 42).
 
 | Group | Checks | Passed |
 | -- | --: | --: |
@@ -14,11 +14,10 @@ As a calibration check, **36 of 36** exact values fall inside the plain 95% inte
 | V4 Jackson tandem network | 4 | 4 |
 | V5 Little's law | 4 | 4 |
 | V6 Factory Physics (CONWIP, Penny Fab) | 14 | 14 |
+| V7 Breakdowns, shifts, scrap, OEE | 9 | 9 |
 | V8 Finite buffer, blocking | 4 | 4 |
 | V9 Reproducibility | 2 | 2 |
 | V10 Conservation of jobs | 6 | 6 |
-
-V7 (breakdowns: availability = MTBF / (MTBF + MTTR)) arrives with breakdowns in M3.
 
 ## Are the confidence intervals honest?
 
@@ -89,18 +88,27 @@ The Penny Fab line (Hopp & Spearman, *Factory Physics*, ch. 7) under CONWIP. Det
 | V6 | Penny Fab, exponential, CONWIP w = 16 | cycle time (min) | 2,495.8 | 2,495.7 | 3.052 | yes | 0.00% | pass |
 | V6 | Balanced 4 x exponential(10 min), CONWIP w = 2 | throughput (/h) | 2.400 | 2.400 | 0.0029 | yes | 0.00% | pass |
 | V6 | Balanced 4 x exponential(10 min), CONWIP w = 6 | throughput (/h) | 4.000 | 4.000 | 0.0039 | yes | 0.00% | pass |
+| V7 | 1 machine, 1-min jobs, failures MTBF 90 / MTTR 10 (operating time), saturated | throughput (/h) | 54.000 | 54.000 | 0.0419 | yes | 0.00% | pass |
+| V7 | 1 machine, 1-min jobs, failures MTBF 90 / MTTR 10 (operating time), saturated | OEE availability | 0.9000 | 0.9000 | 0.0007 | yes | 0.00% | pass |
+| V7 | M/M/1 with failures, lambda = 0.6/min, MTBF 90 / MTTR 10 | busy share | 0.6000 | 0.6000 | 0.0005 | yes | 0.01% | pass |
+| V7 | M/M/1 with failures, lambda = 0.6/min, MTBF 90 / MTTR 10 | down share | 0.0667 | 0.0664 | 0.0007 | yes | 0.40% | pass |
+| V7 | 2 machines, deterministic, one 8-hour shift a day | throughput per clock hour | 20.000 | 20.000 |  |  | 0.00% | pass |
+| V7 | 2 machines, deterministic, one 8-hour shift a day | off-shift share | 0.6667 | 0.6667 |  |  | 0.00% | pass |
+| V7 | 2 machines, deterministic, one 8-hour shift a day | OEE of the bottleneck | 1.000 | 1.0000 |  |  | 0.00% | pass |
+| V7 | Failures as above + 10% scrap at station 1, saturated | good throughput (/h) | 48.600 | 48.608 | 0.0424 | yes | 0.02% | pass |
+| V7 | Failures as above + 10% scrap at station 1, saturated | OEE at station 1 | 0.8100 | 0.8101 | 0.0007 | yes | 0.02% | pass |
 | V8 | 2 stations, exp rates 1/1 per min, buffer 0, saturated | throughput (/h) | 40.000 | 39.994 | 0.0218 | yes | 0.01% | pass |
 | V8 | 2 stations, exp rates 1/1 per min, buffer 3, saturated | throughput (/h) | 50.000 | 49.999 | 0.0236 | yes | 0.00% | pass |
 | V8 | 2 stations, exp rates 1/0.8 per min, buffer 1, saturated | throughput (/h) | 39.675 | 39.673 | 0.0261 | yes | 0.00% | pass |
 | V8 | 2 stations, exp rates 0.8/1 per min, buffer 2, saturated | throughput (/h) | 42.151 | 42.155 | 0.0229 | yes | 0.01% | pass |
 | V9 | Same line, same seed, run twice | identical output (1 = yes) | 1.000 | 1.000 |  |  | 0.00% | pass |
 | V9 | Same line, different seed | different output (1 = yes) | 1.000 | 1.000 |  |  | 0.00% | pass |
-| V10 | 3 stations, finite buffers, saturated source, 10 runs | runs where released - departed != jobs found in line | 0 | 0 |  |  | 0.00% | pass |
-| V10 | 3 stations, finite buffers, saturated source, 10 runs | |sum of station WIP - line WIP| / line WIP | 0 | 7.6e-15 |  |  | 8e-15 | pass |
-| V10 | 3 stations, finite buffers, arrivals source, 10 runs | runs where released - departed != jobs found in line | 0 | 0 |  |  | 0.00% | pass |
-| V10 | 3 stations, finite buffers, arrivals source, 10 runs | |sum of station WIP - line WIP| / line WIP | 0 | 9.3e-15 |  |  | 9e-15 | pass |
-| V10 | 3 stations, finite buffers, CONWIP 6 source, 10 runs | runs where released - departed != jobs found in line | 0 | 0 |  |  | 0.00% | pass |
-| V10 | 3 stations, finite buffers, CONWIP 6 source, 10 runs | |sum of station WIP - line WIP| / line WIP | 0 | 6.8e-15 |  |  | 7e-15 | pass |
+| V10 | 3 stations, finite buffers, failures, scrap, shifts, saturated source, 10 runs | runs where released - departed - scrapped != jobs found | 0 | 0 |  |  | 0.00% | pass |
+| V10 | 3 stations, finite buffers, failures, scrap, shifts, saturated source, 10 runs | |sum of station WIP - line WIP| / line WIP | 0 | 5.9e-15 |  |  | 6e-15 | pass |
+| V10 | 3 stations, finite buffers, failures, scrap, shifts, arrivals source, 10 runs | runs where released - departed - scrapped != jobs found | 0 | 0 |  |  | 0.00% | pass |
+| V10 | 3 stations, finite buffers, failures, scrap, shifts, arrivals source, 10 runs | |sum of station WIP - line WIP| / line WIP | 0 | 7.4e-15 |  |  | 7e-15 | pass |
+| V10 | 3 stations, finite buffers, failures, scrap, shifts, CONWIP 6 source, 10 runs | runs where released - departed - scrapped != jobs found | 0 | 0 |  |  | 0.00% | pass |
+| V10 | 3 stations, finite buffers, failures, scrap, shifts, CONWIP 6 source, 10 runs | |sum of station WIP - line WIP| / line WIP | 0 | 8.3e-15 |  |  | 8e-15 | pass |
 
 ## Method notes
 
