@@ -4,6 +4,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
-public/
+web/dist/
 web/node_modules/
 *.tsbuildinfo

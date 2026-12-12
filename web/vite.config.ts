@@ -3,6 +3,5 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react()],
-  build: { outDir: "../public", emptyOutDir: true },
   server: { proxy: { "/api": "http://127.0.0.1:8000" } },
 });
