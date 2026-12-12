@@ -78,8 +78,8 @@ class Failures(_Strict):
 
     @model_validator(mode="after")
     def _positive(self) -> Failures:
-        if self.ttf.mean <= 0:
-            raise ValueError("time to failure must have a mean above zero")
+        if self.ttf.mean < 0.01:
+            raise ValueError("time to failure must have a mean of at least 0.01 min")
         return self
 
     @property
@@ -89,7 +89,7 @@ class Failures(_Strict):
 
 
 class Period(_Strict):
-    minutes: float = Field(gt=0)
+    minutes: float = Field(ge=1, description="length in minutes (at least 1)")
     working: bool = True
     label: str | None = None
 
