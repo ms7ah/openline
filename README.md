@@ -2,10 +2,11 @@
 
 Discrete-event simulation of production lines, built on [SimPy](https://simpy.readthedocs.io).
 Build a serial line (stations, buffers, parallel machines), run it, and get throughput,
-bottleneck, WIP, cycle time and a busy / blocked / starved breakdown for every station, with 95%
-confidence intervals across replications.
+bottleneck, WIP, cycle time, OEE and a busy / blocked / starved / down / off-shift breakdown for
+every station, with 95% confidence intervals across replications. Stations can break down, the
+line can follow a shift calendar, and stations can scrap a share of their jobs.
 
-Status: **M2, engine validated.** See **[VALIDATION.md](VALIDATION.md)**: the engine is checked against exact results from queueing theory (M/M/1, M/M/c, M/M/1/K, Jackson networks, an exact Markov-chain solution for finite buffers) and Factory Physics (Penny Fab under CONWIP, solved exactly by mean-value analysis), and its 95% confidence intervals are shown to cover the true value about 95% of the time.
+Status: **M3, breakdowns, shifts, scrap and OEE.** The engine is validated: See **[VALIDATION.md](VALIDATION.md)**: the engine is checked against exact results from queueing theory (M/M/1, M/M/c, M/M/1/K, Jackson networks, an exact Markov-chain solution for finite buffers) and Factory Physics (Penny Fab under CONWIP, solved exactly by mean-value analysis), and its 95% confidence intervals are shown to cover the true value about 95% of the time.
 
 ## Quick start
 
@@ -53,14 +54,24 @@ exceeds its capacity with an unlimited buffer (WIP grows for as long as the run 
 | Element | Options |
 | -- | -- |
 | Source | `saturated` (raw material always available), `arrivals` (random inter-arrival times; arrivals finding a full first buffer are lost), `conwip` (fixed WIP cap) |
-| Station | process-time distribution, parallel machines, input buffer capacity (`null` = unlimited) |
-| Distributions | `deterministic`, `exponential`, `uniform`, `triangular`, `normal` (truncated at 0), `lognormal`; all given by their mean |
+| Station | process-time distribution, parallel machines, input buffer capacity (`null` = unlimited), scrap share |
+| Breakdowns | per station: time to failure (counted in operating time) and time to repair, as distributions or `mtbf` / `mttr`; an interrupted job resumes after repair |
+| Shift calendar | repeating periods, working or not (`[{"minutes": 480}, {"minutes": 960, "working": false}]`); jobs pause at shift end and resume next shift, repairs happen only in working time |
+| Distributions | `deterministic`, `exponential`, `uniform`, `triangular`, `normal` (sd at most half the mean), `lognormal`; all given by their mean |
 | Blocking | Blocking after service: a finished job waits on its machine until the next station has room |
 | Run | horizon, warm-up (excluded from statistics), replications, seed |
-| Event hook | `simulate_once(line, hook=...)` receives every release / start / finish / move / depart event |
+| Event hook | `simulate_once(line, hook=...)` receives every release / start / finish / move / depart / scrap / breakdown / repaired event |
 
 All times are in minutes. Each station draws from its own random stream keyed by its id, so
 scenarios that share stations use common random numbers.
+
+## OEE
+
+For every station, over working time: **availability** = (planned time - downtime) / planned
+time, **performance** = busy time / operating time (the loss is time up but starved or blocked;
+speed losses are not modelled), **quality** = good jobs / processed jobs, and OEE is their
+product. Try `openline run src/openline/examples/shifts_breakdowns_scrap.json`: weld's availability comes out
+at 89%, matching MTBF / (MTBF + MTTR) = 120 / 135.
 
 ## Validation
 
