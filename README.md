@@ -6,7 +6,7 @@ bottleneck, WIP, cycle time, OEE and a busy / blocked / starved / down / off-shi
 every station, with 95% confidence intervals across replications. Stations can break down, the
 line can follow a shift calendar, and stations can scrap a share of their jobs.
 
-Status: **M5, web app.** The engine is validated: See **[VALIDATION.md](VALIDATION.md)**: the engine is checked against exact results from queueing theory (M/M/1, M/M/c, M/M/1/K, Jackson networks, an exact Markov-chain solution for finite buffers) and Factory Physics (Penny Fab under CONWIP, solved exactly by mean-value analysis), and its 95% confidence intervals are shown to cover the true value about 95% of the time.
+Status: **M6, what-if scenarios.** The engine is validated: See **[VALIDATION.md](VALIDATION.md)**: the engine is checked against exact results from queueing theory (M/M/1, M/M/c, M/M/1/K, Jackson networks, an exact Markov-chain solution for finite buffers) and Factory Physics (Penny Fab under CONWIP, solved exactly by mean-value analysis), and its 95% confidence intervals are shown to cover the true value about 95% of the time.
 
 ![OpenLine in the browser: a four-station line with the weld station highlighted as the bottleneck](docs/screenshot.png)
 
@@ -16,6 +16,14 @@ Build the line on a canvas (add, drag to reorder, click a station or buffer to e
 Run, and get throughput, cycle time and WIP with 95% intervals, the bottleneck highlighted on the
 canvas, where each station's time goes, WIP over time and OEE per station. Lines import and export
 as the same JSON the command line uses. Problems are flagged on the field before anything is sent.
+
+**What-if scenarios.** "+ What-if" copies the line into a new tab; change anything and press
+Compare. Up to four scenarios run on the same random numbers (common random numbers), and the
+comparison shows each KPI with its 95% interval, the paired difference from the baseline, and
+whether that difference is clear or could be noise. The bottleneck tile offers one-click
+what-ifs (+1 machine, buffer ×2, 10% faster) that add a scenario and compare it straight away.
+Results download as CSV (one row per scenario, station and measure) and the scenarios as JSON
+that imports back.
 
 ```bash
 cd web && npm ci && npm run build && cd ..   # builds web/dist
@@ -118,7 +126,7 @@ Interactive docs live at `/api/docs`.
 | `GET /api/examples` | Three example lines: a four-station line, the same line with a shift calendar, breakdowns and scrap, and the Factory Physics Penny Fab under CONWIP |
 | `GET /api/examples/{id}/simulate` | Run an example from the address bar; `?horizon=`, `?warmup=`, `?replications=` and `?seed=` override its run settings |
 | `POST /api/simulate` | Line JSON in, the full result out (same numbers as `openline run --json` for the same seed). `?trace_points=200` adds a WIP-over-time trace |
-| `POST /api/compare` | 2 to 4 scenarios with the same run settings, run with common random numbers, so the reported differences (throughput, WIP, cycle time vs the first scenario) are paired, with 95% intervals and a significance flag |
+| `POST /api/compare` | 2 to 4 scenarios with the same run settings, run with common random numbers, so the reported differences (throughput, WIP, cycle time vs the first scenario) are paired, with 95% intervals and a significance flag. `?trace_points=` as above |
 
 Runs are capped so a request never ends in a silent timeout. Before running, the work is
 estimated from the line's own rates (jobs each station can start, arrivals, breakdowns, shift
@@ -128,6 +136,9 @@ engine checks every 1,024 events and stops a run that has used 15 s of CPU or ha
 100,000 jobs piled up. Invalid lines get HTTP 422 with the field and the reason, for example
 `stations.1.process_time.mean: Input should be greater than 0`. Every error is JSON:
 `{"error": ..., "message": ...}`.
+
+A comparison may use up to 1,500,000 station visits and 36 s of CPU in total, and each scenario
+must also fit the single-run limit.
 
 In `/api/compare`, random numbers are drawn per station id, so keep ids the same across
 scenarios: a scenario that renames or adds stations gets a note saying the comparison is noisier.

@@ -118,3 +118,31 @@ export interface Example {
   name: string;
   line: Line;
 }
+
+export interface Delta {
+  throughput_per_hour: Estimate;
+  avg_wip: Estimate;
+  avg_cycle_time: Estimate;
+  significant: Record<"throughput_per_hour" | "avg_wip" | "avg_cycle_time", boolean>;
+}
+
+export interface ScenarioResult {
+  name: string;
+  summary: Summary;
+  vs_baseline: Delta | null;
+  notes: string[];
+}
+
+export interface CompareResponse {
+  baseline: string;
+  scenarios: ScenarioResult[];
+  elapsed_s: number;
+  version: string;
+}
+
+export interface Scenario {
+  name: string;
+  line: Line;
+  /** Client-side only: stable across renames, reorders and undo. */
+  id?: string;
+}

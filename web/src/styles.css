@@ -252,3 +252,53 @@ thead th:first-child { text-align: left; }
 tbody th, thead th:first-child { position: sticky; left: 0; background: var(--surface); z-index: 1; }
 .table-wrap { mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
 @media (min-width: 1300px) { .table-wrap { mask-image: none; } }
+
+/* scenarios (M6) */
+.scenarios { display: flex; align-items: center; gap: 10px; padding: 8px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.scenario-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.scenario-tab { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 999px; padding: 2px; position: relative; }
+.scenario-tab.is-on { border-color: var(--text-2); background: var(--surface); }
+.scenario-tab button { border: none; background: transparent; padding: 4px 10px; }
+.scenario-tab .scenario-name { color: var(--text-2); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scenario-tab.is-on .scenario-name { color: var(--text); }
+.scenario-tab .scenario-icon { padding: 4px 8px; color: var(--text-3); }
+.scenario-tab .scenario-icon:hover { color: var(--text); }
+.scenario-kicker { text-transform: uppercase; font-size: 9px; letter-spacing: 0.14em; color: var(--text-3); margin-right: 6px; }
+.scenario-bad { color: var(--critical); margin-left: 6px; font-size: 9px; vertical-align: middle; }
+.scenario-tab input { background: var(--bg); border: 1px solid var(--line-2); border-radius: 999px; padding: 4px 10px; width: 220px; }
+.scenario-tab input[aria-invalid="true"] { border-color: var(--critical); }
+.scenario-error { position: absolute; top: 100%; left: 8px; margin-top: 4px; z-index: 5; background: #1e1111; border: 1px solid var(--critical); border-radius: 8px; padding: 4px 8px; font-size: 11px; white-space: nowrap; }
+.scenario-add { padding: 5px 12px; }
+.scenario-hint { color: var(--text-3); font-size: 11px; }
+
+.results.compare { border-bottom: 1px solid var(--line); padding-bottom: 20px; }
+.results-head .grow { flex: 1; }
+.results-head button { padding: 5px 12px; font-size: 12px; }
+.compare-table th, .compare-table td { vertical-align: top; }
+.compare-table thead th { text-align: left; }
+.compare-table .is-active { background: var(--surface-2); }
+.col-pick { border: none; background: transparent; padding: 2px 0; border-radius: 6px; text-align: left; display: flex; flex-direction: column; gap: 2px; }
+.col-kicker { text-transform: uppercase; font-size: 9px; letter-spacing: 0.14em; color: var(--text-3); }
+.col-name { color: var(--text); font-weight: 700; white-space: normal; overflow-wrap: anywhere; }
+.compare-table thead th { white-space: normal; min-width: 150px; max-width: 220px; }
+.compare-table thead th:first-child { min-width: 0; }
+.compare-table .unit { color: var(--text-3); font-weight: 400; }
+.cell-value { color: var(--text); }
+.cell-delta { font-size: 11px; margin-top: 3px; color: var(--text-2); }
+.cell-delta.is-better, .cell-delta.is-worse { color: var(--text); }
+.cell-delta b { font-weight: 700; }
+.cell-delta.is-ns { color: var(--text-3); }
+.delta-chart { width: 100%; max-width: 760px; height: auto; display: block; }
+.delta-chart .zero { stroke: var(--line-2); stroke-width: 1; stroke-dasharray: 3 3; }
+.delta-chart .axis { fill: var(--text-3); font-size: 11px; font-family: var(--mono); }
+.delta-chart .label { fill: var(--text-2); font-size: 12px; font-family: var(--mono); }
+.delta-chart .is-active .label { fill: var(--text); }
+.delta-chart .whisker { stroke: var(--busy); stroke-width: 2; stroke-linecap: round; }
+.delta-chart .dot-sig { fill: var(--busy); stroke: var(--surface); stroke-width: 2; }
+.delta-chart .dot-ns { fill: var(--surface); stroke: var(--busy); stroke-width: 2; }
+.delta-chart .hit { fill: transparent; }
+.delta-chart g:hover .hit { fill: rgba(255, 255, 255, 0.03); }
+.whatifs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.whatifs-label { color: var(--text-3); font-size: 10px; text-transform: uppercase; letter-spacing: 0.14em; }
+.whatifs button { padding: 3px 10px; font-size: 11px; }
+.shared-note { border-left: 2px solid var(--line-2); padding-left: 8px; }

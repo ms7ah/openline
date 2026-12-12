@@ -156,11 +156,18 @@ def test_compare_rejects_mismatched_runs_and_names():
 
 def test_compare_total_budget():
     base = example("four_station")
-    base["run"]["horizon"] = api.MAX_VISITS / 4 / 30 / (1 / 5) * 0.4  # each fits, four do not
     sc = [{"name": str(i), "line": base} for i in range(4)]
+    # the shipped example compares four ways within the budget
+    assert (
+        sum(api.estimated_visits(Line.model_validate(base)) for _ in sc) <= api.COMPARE_MAX_VISITS
+    )
+    base["run"]["horizon"] *= 2  # each still fits a single run, four together do not
+    assert api.estimated_visits(Line.model_validate(base)) <= api.MAX_VISITS
     r = client.post("/api/compare", json={"scenarios": sc})
     assert r.status_code == 413, r.text
-    assert r.json()["message"].startswith("Scenario '0' (limit shared by 4 scenarios)")
+    msg = r.json()["message"]
+    assert msg.startswith("These 4 scenarios are too large to compare"), msg
+    assert "use at most 22 replications" in msg, msg
 
 
 def test_example_get_endpoint_matches_post():
@@ -305,3 +312,13 @@ def test_compare_notes_when_ids_differ():
         json={"scenarios": [{"name": "a", "line": base}, {"name": "b", "line": renamed}]},
     ).json()
     assert r["scenarios"][1]["notes"] and "'WELD'" in r["scenarios"][1]["notes"][0]
+
+
+def test_compare_trace_points():
+    base = small(example("four_station"))
+    body = {"scenarios": [{"name": "a", "line": base}, {"name": "b", "line": base}]}
+    plain = client.post("/api/compare", json=body).json()
+    assert plain["scenarios"][0]["summary"]["wip_trace"] is None
+    got = client.post("/api/compare?trace_points=50", json=body).json()
+    for sc in got["scenarios"]:
+        assert 2 <= len(sc["summary"]["wip_trace"]) <= 51  # same rule as /api/simulate
