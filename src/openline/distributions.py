@@ -14,7 +14,9 @@ _STD_NORMAL = NormalDist()
 
 
 class _Dist(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, serialize_by_alias=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, serialize_by_alias=True, allow_inf_nan=False
+    )
 
     @property
     def mean(self) -> float:  # pragma: no cover - overridden

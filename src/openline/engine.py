@@ -9,6 +9,7 @@ machine); room in the next station is modelled as one of those b + c slots.
 from __future__ import annotations
 
 import math
+import time
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -235,11 +236,54 @@ class ReplicationResult:
         )
 
 
+class RunAborted(Exception):
+    """Raised by a ``Limits`` check to stop a replication early."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+        self.message = message
+
+
+@dataclass
+class Limits:
+    """Guards for untrusted runs (the web API). Checked every ``every`` events.
+
+    cpu_deadline: stop once this thread's CPU time (``time.thread_time``) passes it.
+        CPU rather than wall time, so concurrent requests don't eat each other's budget.
+    wall_deadline: stop once ``time.perf_counter`` passes it (hard stop).
+    max_wip: stop once more jobs than this are in the line at once.
+    """
+
+    cpu_deadline: float | None = None
+    wall_deadline: float | None = None
+    max_wip: int | None = None
+    every: int = 1024
+
+    def check(self, wip: int) -> None:
+        if self.cpu_deadline is not None and time.thread_time() > self.cpu_deadline:
+            raise RunAborted("time", "the run used up its time budget")
+        if self.wall_deadline is not None and time.perf_counter() > self.wall_deadline:
+            raise RunAborted("time", "the run used up its time budget")
+        if self.max_wip is not None and wip > self.max_wip:
+            raise RunAborted(
+                "wip",
+                f"more than {self.max_wip:,} jobs piled up in the line at once (it is "
+                "unstable or a buffer is far too large)",
+            )
+
+
 class _Sim:
     def __init__(
-        self, line: Line, replication: int, trace: bool, hook: EventHook | None = None
+        self,
+        line: Line,
+        replication: int,
+        trace: bool,
+        hook: EventHook | None = None,
+        limits: Limits | None = None,
     ) -> None:
         self.line = line
+        self.limits = limits
         self.run = line.run
         self.env = simpy.Environment()
         self.rep = replication
@@ -489,6 +533,22 @@ class _Sim:
                 m.refresh(self.env.now)
 
     # -- run -----------------------------------------------------------------
+    def _run_guarded(self) -> None:
+        """Same events as ``env.run(until=horizon)``, with a limits check every
+        few events. Events at exactly the horizon are left unprocessed, as in
+        ``env.run``, so results are identical."""
+        env, lim, horizon = self.env, self.limits, self.run.horizon
+        assert lim is not None
+        lim.check(0)
+        step, peek, every = env.step, env.peek, lim.every
+        n = 0
+        while peek() < horizon:
+            step()
+            n += 1
+            if n % every == 0:
+                lim.check(self.released - self.departed - self.scrapped)
+        env.run(until=horizon)
+
     def execute(self) -> ReplicationResult:
         env = self.env
         src = self.line.source
@@ -504,7 +564,10 @@ class _Sim:
                 env.process(self._machine(i))
         if self.calendar is not None:
             env.process(self._shift_changes())
-        env.run(until=self.run.horizon)
+        if self.limits is None:
+            env.run(until=self.run.horizon)
+        else:
+            self._run_guarded()
 
         now = env.now
         window_h = (self.run.horizon - self.run.warmup) / 60.0
@@ -584,7 +647,13 @@ class _Sim:
 
 
 def simulate_once(
-    line: Line, replication: int = 0, *, trace: bool = False, hook: EventHook | None = None
+    line: Line,
+    replication: int = 0,
+    *,
+    trace: bool = False,
+    hook: EventHook | None = None,
+    limits: Limits | None = None,
 ) -> ReplicationResult:
-    """Run one replication. ``hook`` receives every job event (for animation/logs)."""
-    return _Sim(line, replication, trace, hook).execute()
+    """Run one replication. ``hook`` receives every job event (for animation/logs).
+    ``limits`` stops the run with ``RunAborted`` when it gets too slow or too big."""
+    return _Sim(line, replication, trace, hook, limits).execute()

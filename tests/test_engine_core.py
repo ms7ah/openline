@@ -11,7 +11,7 @@ from openline import run, simulate_once
 from openline.cli import main
 from openline.model import Line
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+EXAMPLES = Path(__file__).resolve().parents[1] / "src" / "openline" / "examples"
 
 
 def test_deterministic_saturated_line_runs_at_bottleneck_rate(line_factory):
