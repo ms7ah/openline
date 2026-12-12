@@ -160,3 +160,17 @@ def test_compare_total_budget():
     r = client.post("/api/compare", json={"scenarios": sc})
     assert r.status_code == 413, r.text
     assert r.json()["message"].startswith("Together")
+
+
+def test_example_get_endpoint_matches_post():
+    body = example("four_station")
+    body["run"].update(replications=3, horizon=3000)
+    got = client.get("/api/examples/four_station/simulate?replications=3&horizon=3000").json()
+    want = client.post("/api/simulate", json=body).json()
+    assert got["summary"] == want["summary"]
+    assert client.get("/api/examples/nope/simulate").status_code == 404
+    r = client.get("/api/examples/four_station/simulate?horizon=10000000")
+    assert r.status_code == 413
+    # warm-up longer than the horizon is a validation error, not a crash
+    r = client.get("/api/examples/four_station/simulate?horizon=100")
+    assert r.status_code == 422, r.text

@@ -89,6 +89,7 @@ Interactive docs live at `/api/docs`.
 | Endpoint | What it does |
 |---|---|
 | `GET /api/examples` | Three example lines: a four-station line, the same line with a shift calendar, breakdowns and scrap, and the Factory Physics Penny Fab under CONWIP |
+| `GET /api/examples/{id}/simulate` | Run an example from the address bar; `?horizon=`, `?replications=` and `?seed=` override its run settings |
 | `POST /api/simulate` | Line JSON in, the full result out (same numbers as `openline run --json` for the same seed). `?trace_points=200` adds a WIP-over-time trace |
 | `POST /api/compare` | 2 to 4 scenarios with the same run settings. Every scenario sees the same random numbers, so the reported differences (throughput, WIP, cycle time vs the first scenario) are paired, with 95% intervals and a significance flag |
 

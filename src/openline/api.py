@@ -24,7 +24,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from .engine import ReplicationResult, simulate_once
 from .model import ArrivalSource, ConwipSource, Line
@@ -301,11 +301,43 @@ def examples() -> list[dict[str, Any]]:
     return _examples()
 
 
+@app.get("/api/examples/{example_id}/simulate", response_model=SimulateResponse)
+def simulate_example(
+    example_id: str,
+    horizon: Annotated[float | None, Query(gt=0)] = None,
+    replications: Annotated[int | None, Query(ge=1, le=1000)] = None,
+    seed: Annotated[int | None, Query(ge=0)] = None,
+    trace_points: Annotated[int, Query(ge=0, le=MAX_TRACE_POINTS)] = 0,
+) -> Response:
+    """Run a served example, optionally with a different horizon, replication
+    count or seed. Handy from a browser address bar."""
+    found = next((e for e in _examples() if e["id"] == example_id), None)
+    if found is None:
+        ids = ", ".join(e["id"] for e in _examples())
+        return JSONResponse(
+            status_code=404,
+            content={"error": "not_found", "message": f"No example '{example_id}'. Try: {ids}."},
+        )
+    data = found["line"]
+    for k, v in (("horizon", horizon), ("replications", replications), ("seed", seed)):
+        if v is not None:
+            data["run"][k] = v
+    try:
+        line = Line.model_validate(data)
+    except ValidationError as e:
+        raise RequestValidationError(e.errors()) from None
+    return _simulate(line, trace_points)
+
+
 @app.post("/api/simulate", response_model=SimulateResponse)
 def simulate(
     line: Line,
     trace_points: Annotated[int, Query(ge=0, le=MAX_TRACE_POINTS)] = 0,
 ) -> Response:
+    return _simulate(line, trace_points)
+
+
+def _simulate(line: Line, trace_points: int) -> Response:
     visits = _check_size(line)
     t0 = time.perf_counter()
     reps = _run_reps(line, _Clock(t0 + TIME_BUDGET_S), trace_points > 0)
