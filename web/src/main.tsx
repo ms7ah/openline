@@ -6,6 +6,9 @@ import "./styles.css";
 import { Component, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { warmUp } from "./engine";
+
+warmUp();
 
 // cursor spotlight: the page lights up softly around the pointer
 window.addEventListener("pointermove", (e) => {

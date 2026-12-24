@@ -245,11 +245,16 @@ class RunAborted(Exception):
         self.message = message
 
 
+# CPU time of this thread. WebAssembly has neither that clock nor other threads to
+# exclude, so elapsed time stands in for it there.
+cpu_clock = getattr(time, "thread_time", time.perf_counter)
+
+
 @dataclass
 class Limits:
     """Guards for untrusted runs (the web API). Checked every ``every`` events.
 
-    cpu_deadline: stop once this thread's CPU time (``time.thread_time``) passes it.
+    cpu_deadline: stop once this thread's CPU time (``cpu_clock``) passes it.
         CPU rather than wall time, so concurrent requests don't eat each other's budget.
     wall_deadline: stop once ``time.perf_counter`` passes it (hard stop).
     max_wip: stop once more jobs than this are in the line at once.
@@ -261,7 +266,7 @@ class Limits:
     every: int = 1024
 
     def check(self, wip: int) -> None:
-        if self.cpu_deadline is not None and time.thread_time() > self.cpu_deadline:
+        if self.cpu_deadline is not None and cpu_clock() > self.cpu_deadline:
             raise RunAborted("time", "the run used up its time budget")
         if self.wall_deadline is not None and time.perf_counter() > self.wall_deadline:
             raise RunAborted("time", "the run used up its time budget")
