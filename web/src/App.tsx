@@ -1,6 +1,7 @@
 import { ReactFlowProvider } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { compare, fetchExamples, RequestFailed, simulate } from "./api";
+import { LOCAL, useEngineLoading } from "./engine";
 import { Canvas } from "./components/Canvas";
 import { Comparison } from "./components/Comparison";
 import { Inspector } from "./components/Inspector";
@@ -159,6 +160,7 @@ export function App() {
     action?: { label: string; run: () => void };
   } | null>(null);
   const [running, setRunning] = useState<null | "single" | "compare">(null);
+  const engineLoading = useEngineLoading();
   const [badFields, setBadFields] = useState(0);
   const abort = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -542,7 +544,9 @@ export function App() {
                 {running ? (
                   <>
                     <span className="spinner" aria-hidden />{" "}
-                    {running === "compare"
+                    {engineLoading
+                      ? "Loading the simulator"
+                      : running === "compare"
                       ? `Comparing ${scenarios.length} × ${reps} replications`
                       : `Running ${reps} replications`}
                   </>
@@ -706,7 +710,12 @@ export function App() {
         ) : (
           <section className="results empty">
             <p>
-              {comparing ? (
+              {running && engineLoading ? (
+                <>
+                  Loading the simulator. It runs in your browser, so the first visit downloads about 11 MB; later visits
+                  start faster.
+                </>
+              ) : comparing ? (
                 <>
                   Press <kbd>▶ Compare {scenarios.length}</kbd> to run every scenario on the same random numbers and see
                   what each change does to throughput, cycle time, WIP and the bottleneck.
@@ -730,7 +739,11 @@ export function App() {
             Validation
           </a>{" "}
           ·{" "}
-          <a href="/api/docs" target="_blank" rel="noreferrer">
+          <a
+            href={LOCAL ? "https://github.com/ms7ah/openline#web-api" : "/api/docs"}
+            target="_blank"
+            rel="noreferrer"
+          >
             API
           </a>
         </footer>

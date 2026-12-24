@@ -4,7 +4,7 @@ from importlib import resources
 import pytest
 from fastapi.testclient import TestClient
 
-from openline import api
+from openline import api, service
 from openline.model import Line
 from openline.stats import run
 
@@ -27,7 +27,7 @@ def test_health_and_examples():
     assert {e["id"] for e in ex} == {"four_station", "penny_fab", "shifts_breakdowns_scrap"}
     for e in ex:  # served lines round-trip through the model and fit the budget
         line = Line.model_validate(e["line"])
-        assert api.estimated_visits(line) <= api.MAX_VISITS, e["id"]
+        assert service.estimated_visits(line) <= service.MAX_VISITS, e["id"]
 
 
 def test_examples_run_within_budget():
@@ -98,7 +98,7 @@ def test_unstable_open_line_counts_arrivals():
 
 
 def test_time_budget_stops_run(monkeypatch):
-    monkeypatch.setattr(api, "CPU_BUDGET_S", -1.0)
+    monkeypatch.setattr(service, "CPU_BUDGET_S", -1.0)
     r = client.post("/api/simulate", json=small(example("four_station")))
     assert r.status_code == 413
     assert "did not finish" in r.json()["message"]
@@ -106,7 +106,7 @@ def test_time_budget_stops_run(monkeypatch):
 
 def test_conwip_cap():
     body = small(example("penny_fab"))
-    body["source"]["wip"] = api.MAX_CONWIP + 1
+    body["source"]["wip"] = service.MAX_CONWIP + 1
     assert client.post("/api/simulate", json=body).status_code == 413
 
 
@@ -159,10 +159,11 @@ def test_compare_total_budget():
     sc = [{"name": str(i), "line": base} for i in range(4)]
     # the shipped example compares four ways within the budget
     assert (
-        sum(api.estimated_visits(Line.model_validate(base)) for _ in sc) <= api.COMPARE_MAX_VISITS
+        sum(service.estimated_visits(Line.model_validate(base)) for _ in sc)
+        <= service.COMPARE_MAX_VISITS
     )
     base["run"]["horizon"] *= 2  # each still fits a single run, four together do not
-    assert api.estimated_visits(Line.model_validate(base)) <= api.MAX_VISITS
+    assert service.estimated_visits(Line.model_validate(base)) <= service.MAX_VISITS
     r = client.post("/api/compare", json={"scenarios": sc})
     assert r.status_code == 413, r.text
     msg = r.json()["message"]
@@ -255,7 +256,7 @@ def test_fast_first_station_counted():
 
 
 def test_wip_cap_stops_pile_up(monkeypatch):
-    monkeypatch.setattr(api, "MAX_WIP", 500)
+    monkeypatch.setattr(service, "MAX_WIP", 500)
     line = {
         "source": {"type": "arrivals", "interarrival": {"type": "exponential", "mean": 1}},
         "stations": [{"id": "a", "process_time": {"type": "exponential", "mean": 2}}],

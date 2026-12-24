@@ -6,8 +6,9 @@ bottleneck, WIP, cycle time, OEE and a busy / blocked / starved / down / off-shi
 every station, with 95% confidence intervals across replications. Stations can break down, the
 line can follow a shift calendar, and stations can scrap a share of their jobs.
 
-**Live demo:** [openline-six.vercel.app](https://openline-six.vercel.app). It opens on a
-four-station line that has already run; press **+1 machine** on the bottleneck tile to see what
+**Live demo:** [ms7ah.github.io/openline](https://ms7ah.github.io/openline/). The Python engine
+runs in your browser, so there is no server and nothing you build leaves your machine. The first
+visit downloads about 11 MB, then the demo runs a four-station line; press **+1 machine** on the bottleneck tile to see what
 a second welder buys.
 
 Why trust the numbers: the engine is checked against exact results from queueing theory and
@@ -41,6 +42,19 @@ uvicorn app:app --reload                     # UI at http://127.0.0.1:8000, API 
 ```
 
 For UI work, `cd web && npm run dev` serves the UI with hot reload and proxies `/api` to port 8000.
+
+### The demo site
+
+The demo is a static site: the UI plus the same Python engine, running on CPython compiled to
+WebAssembly ([Pyodide](https://pyodide.org)) in a background thread of the page.
+
+```bash
+pip install -e . && (cd web && npm ci)
+python scripts/build_pages.py                # builds web/dist-pages, for any static host
+```
+
+Every push to `main` publishes it to GitHub Pages. Before that, `scripts/check_pages.mjs` opens it
+in Chromium and requires the browser's results to equal native Python's to within 1e-9.
 
 ## Quick start
 
@@ -161,8 +175,9 @@ MIT, see [LICENSE](LICENSE).
 
 ## Web API
 
-The same engine runs behind a small FastAPI app (`src/openline/api.py`, deployed on Vercel).
-Interactive docs live at `/api/docs`.
+The same engine runs behind a small FastAPI app (`src/openline/api.py`, deployed on Vercel at
+[openline-six.vercel.app](https://openline-six.vercel.app)). Interactive docs live at
+[`/api/docs`](https://openline-six.vercel.app/api/docs).
 
 | Endpoint | What it does |
 |---|---|
